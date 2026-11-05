@@ -253,6 +253,7 @@ public class InvestmentService : IInvestmentService
     /// <summary>Estado pré-calculado de uma posição para amostrar o valor a qualquer data.</summary>
     private sealed class HoldingSeries
     {
+        public InvestmentHolding Holding = null!;
         public List<(DateOnly Date, decimal Qty, decimal InvestedEur)> Steps = new();
         public IReadOnlyList<PricePoint> Prices = Array.Empty<PricePoint>();
         public List<(DateOnly Date, decimal Rate)> Fx = new();
@@ -276,6 +277,39 @@ public class InvestmentService : IInvestmentService
         if (to > today) to = today;
         if (to < from) to = from;
 
+        var prepared = await PrepareSeriesAsync(withTx, from, to, cancellationToken);
+
+        var totalDays = to.DayNumber - from.DayNumber;
+        var step = Math.Max(1, (int)Math.Ceiling((totalDays + 1) / 370.0));
+
+        var points = new List<InvestmentHistoryPointDto>();
+        for (var dn = from.DayNumber; dn <= to.DayNumber; dn += step)
+            points.Add(AggregateAt(prepared, DateOnly.FromDayNumber(dn)));
+
+        if (points.Count == 0 || points[^1].Date != to.ToString("yyyy-MM-dd"))
+            points.Add(AggregateAt(prepared, to));
+
+        // Âncora: o último ponto reflete exatamente o valor/custo atuais (consistência com o hero e a tabela).
+        decimal anchorValue = 0m, anchorCost = 0m;
+        foreach (var s in prepared)
+        {
+            anchorCost += s.CurrentInvestedEur;
+            anchorValue += s.CurrentValueEur ?? s.CurrentInvestedEur;
+        }
+        points[^1].Value = anchorValue;
+        points[^1].Cost = anchorCost;
+
+        result.Points = points;
+        return result;
+    }
+
+    /// <summary>
+    /// Pré-calcula as séries (quantidade/custo por transação, fechos, câmbio, splits) de cada posição no intervalo.
+    /// Histórico por SÍMBOLO e câmbio por MOEDA buscados uma só vez cada, em paralelo (cache do provider).
+    /// Partilhado pelo gráfico de evolução e pelo relatório mensal.
+    /// </summary>
+    private async Task<List<HoldingSeries>> PrepareSeriesAsync(IReadOnlyList<InvestmentHolding> withTx, DateOnly from, DateOnly to, CancellationToken cancellationToken)
+    {
         var rates = await _fxRateService.GetRatesToEurAsync(cancellationToken);
         var quotes = await GetQuoteMapAsync(withTx.Select(h => h.ProviderSymbol), cancellationToken);
 
@@ -312,34 +346,80 @@ public class InvestmentService : IInvestmentService
             var splits = splitTasks.TryGetValue(h.ProviderSymbol, out var stk) ? stk.Result : NoSplits;
             prepared.Add(BuildHoldingSeries(h, prices, fxMap, rates, quotes.GetValueOrDefault(h.ProviderSymbol), splits));
         }
+        return prepared;
+    }
 
-        var totalDays = to.DayNumber - from.DayNumber;
-        var step = Math.Max(1, (int)Math.Ceiling((totalDays + 1) / 370.0));
+    public async Task<InvestmentPeriodDto?> GetPeriodAsync(Guid householdId, DateOnly start, DateOnly end, CancellationToken cancellationToken = default)
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (end > today) end = today;
+        if (start > end) start = end;
 
-        var points = new List<InvestmentHistoryPointDto>();
-        for (var dn = from.DayNumber; dn <= to.DayNumber; dn += step)
-            points.Add(AggregateAt(prepared, DateOnly.FromDayNumber(dn)));
+        var holdings = await _investmentRepository.GetByHouseholdIdAsync(householdId, cancellationToken);
+        var deposits = await _investmentRepository.GetDepositsByHouseholdIdAsync(householdId, cancellationToken);
+        var withTx = holdings
+            .Where(h => h.Transactions.Any(t => DateOnly.FromDateTime(t.Date) <= end))
+            .ToList();
+        if (withTx.Count == 0 && !deposits.Any(d => DateOnly.FromDateTime(d.Date) <= end))
+            return null;
 
-        if (points.Count == 0 || points[^1].Date != to.ToString("yyyy-MM-dd"))
-            points.Add(AggregateAt(prepared, to));
+        // Margem antes do início: se o fim do mês anterior calhar num fim de semana/feriado, há um fecho anterior.
+        var prepared = withTx.Count > 0
+            ? await PrepareSeriesAsync(withTx, start.AddDays(-10), end, cancellationToken)
+            : new List<HoldingSeries>();
 
-        // Âncora: o último ponto reflete exatamente o valor/custo atuais (consistência com o hero e a tabela).
-        decimal anchorValue = 0m, anchorCost = 0m;
+        var allTx = withTx.SelectMany(h => h.Transactions).ToList();
+        // Dinheiro por investir à data — mesma regra do gráfico do Património (DashboardController.GetDailyBalance).
+        decimal CashOn(DateOnly day)
+        {
+            var deps = deposits.Where(d => DateOnly.FromDateTime(d.Date) <= day).ToList();
+            if (deps.Count == 0) return 0m;
+            return BrokerCashMath.UninvestedCashEur(true, deps.Sum(d => d.Amount), allTx.Where(t => DateOnly.FromDateTime(t.Date) <= day));
+        }
+
+        var s0 = AggregateAt(prepared, start);
+        var s1 = AggregateAt(prepared, end);
+        var dto = new InvestmentPeriodDto
+        {
+            StartValueEur = s0.Value,
+            StartCostEur = s0.Cost,
+            StartCashEur = CashOn(start),
+            EndValueEur = s1.Value,
+            EndCostEur = s1.Cost,
+            EndCashEur = CashOn(end),
+            NetDepositsEur = deposits
+                .Where(d => DateOnly.FromDateTime(d.Date) > start && DateOnly.FromDateTime(d.Date) <= end)
+                .Sum(d => d.Amount),
+        };
+
         foreach (var s in prepared)
         {
-            anchorCost += s.CurrentInvestedEur;
-            anchorValue += s.CurrentValueEur ?? s.CurrentInvestedEur;
+            var one = new[] { s };
+            var a = AggregateAt(one, start);
+            var b = AggregateAt(one, end);
+            var tradedInPeriod = s.Holding.Transactions.Any(t =>
+            {
+                var d = DateOnly.FromDateTime(t.Date);
+                return d > start && d <= end;
+            });
+            dto.Holdings.Add(new InvestmentPeriodHoldingDto
+            {
+                HoldingId = s.Holding.Id,
+                Name = s.Holding.Name,
+                Symbol = s.Holding.Symbol,
+                StartValueEur = a.Value,
+                StartCostEur = a.Cost,
+                EndValueEur = b.Value,
+                EndCostEur = b.Cost,
+                HeldInPeriod = a.Cost > 0m || b.Cost > 0m || tradedInPeriod,
+            });
         }
-        points[^1].Value = anchorValue;
-        points[^1].Cost = anchorCost;
-
-        result.Points = points;
-        return result;
+        return dto;
     }
 
     private static HoldingSeries BuildHoldingSeries(InvestmentHolding h, IReadOnlyList<PricePoint> prices, IReadOnlyDictionary<DateOnly, decimal> fxMap, IReadOnlyDictionary<string, decimal> rates, InstrumentQuote? quote, IReadOnlyList<StockSplit> splits)
     {
-        var s = new HoldingSeries { Prices = prices };
+        var s = new HoldingSeries { Prices = prices, Holding = h };
 
         // Passos de quantidade/custo acumulados, por transação (ordenadas por data). As quantidades são
         // ajustadas a splits (escala atual) porque os preços do Yahoo já vêm ajustados. Sem splits → fator 1.

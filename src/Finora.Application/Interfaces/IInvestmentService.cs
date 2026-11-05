@@ -24,6 +24,12 @@ public interface IInvestmentService
     /// <summary>Série de valor de uma posição (EUR) no intervalo. from/to nulos = desde a 1ª compra até hoje.</summary>
     Task<InvestmentHistoryDto?> GetHoldingHistoryAsync(Guid holdingId, Guid userId, DateOnly? from, DateOnly? to, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Carteira (EUR) no início e no fim do período (ex.: fim do mês anterior → fim do mês), por posição, com o dinheiro
+    /// por investir e os depósitos do período. Uso interno (relatório mensal). null se não há investimentos até <paramref name="end"/>.
+    /// </summary>
+    Task<InvestmentPeriodDto?> GetPeriodAsync(Guid householdId, DateOnly start, DateOnly end, CancellationToken cancellationToken = default);
+
     /// <summary>Cotação histórica de um ticker (na moeda do instrumento), para o mini-gráfico de pré-visualização.</summary>
     Task<InstrumentPriceHistoryDto> GetInstrumentHistoryAsync(string providerSymbol, DateOnly from, DateOnly to, CancellationToken cancellationToken = default);
 

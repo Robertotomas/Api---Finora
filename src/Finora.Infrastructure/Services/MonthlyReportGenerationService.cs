@@ -21,7 +21,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     /// changes layout — the background generator re-renders any stored report whose
     /// <see cref="MonthlyReport.TemplateVersion"/> is lower, so existing PDFs pick up the new layout.
     /// </summary>
-    public const int CurrentTemplateVersion = 4; // v4: formato pt-PT explícito, "€", título+gráfico juntos
+    public const int CurrentTemplateVersion = 6; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app
 
     private readonly IDashboardService _dashboardService;
     private readonly IMonthlyReportRepository _monthlyReportRepository;
@@ -31,6 +31,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     private readonly IRecurringTransactionRepository _recurringRepository;
     private readonly ISubscriptionService _subscriptionService;
     private readonly IFileStorageService _fileStorage;
+    private readonly IInvestmentService _investmentService;
+    private readonly IAssetRepository _assetRepository;
     private readonly IConfiguration _configuration;
     private readonly ILogger<MonthlyReportGenerationService> _logger;
 
@@ -48,6 +50,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         IRecurringTransactionRepository recurringRepository,
         ISubscriptionService subscriptionService,
         IFileStorageService fileStorage,
+        IInvestmentService investmentService,
+        IAssetRepository assetRepository,
         IConfiguration configuration,
         ILogger<MonthlyReportGenerationService> logger)
     {
@@ -59,6 +63,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         _recurringRepository = recurringRepository;
         _subscriptionService = subscriptionService;
         _fileStorage = fileStorage;
+        _investmentService = investmentService;
+        _assetRepository = assetRepository;
         _configuration = configuration;
         _logger = logger;
     }
@@ -173,11 +179,12 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         dashboard = CapDashboardToMonth(dashboard, year, month);
 
         var memberBreakdown = await BuildMemberBreakdownAsync(householdId, year, month, cancellationToken);
+        var extras = await BuildExtrasAsync(householdId, actingUserId, year, month, dashboard, cancellationToken);
 
         var fileName = $"{year}-{month:00}.pdf";
         var relativePath = $"reports/{householdId:N}/{fileName}";
 
-        var html = BuildHtmlDocument(dashboard, year, month, memberBreakdown, _configuration["LogoDev:Token"]);
+        var html = BuildHtmlDocument(dashboard, year, month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
         var pdfBytes = await RenderPdfAsync(html, cancellationToken);
 
         await _fileStorage.UploadAsync(relativePath, pdfBytes, "application/pdf", cancellationToken);
@@ -232,8 +239,9 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         dashboard = CapDashboardToMonth(dashboard, report.Year, report.Month);
 
         var memberBreakdown = await BuildMemberBreakdownAsync(householdId, report.Year, report.Month, cancellationToken);
+        var extras = await BuildExtrasAsync(householdId, actingUserId, report.Year, report.Month, dashboard, cancellationToken);
 
-        var html = BuildHtmlDocument(dashboard, report.Year, report.Month, memberBreakdown, _configuration["LogoDev:Token"]);
+        var html = BuildHtmlDocument(dashboard, report.Year, report.Month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
         var pdfBytes = await RenderPdfAsync(html, cancellationToken);
         await _fileStorage.UploadAsync(report.FileRelativePath, pdfBytes, "application/pdf", cancellationToken);
 
@@ -255,6 +263,79 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             GeneratedAt = generatedAt,
             FileSizeBytes = pdfBytes.LongLength
         };
+    }
+
+    /// <summary>
+    /// Património e investimentos À DATA (fim do mês e fim do mês anterior), reutilizando a lógica existente:
+    /// saldos das contas à data (DashboardRepository), carteira reconstruída com fechos/câmbio históricos +
+    /// dinheiro por investir (InvestmentService.GetPeriodAsync) e bens pela avaliação mais recente ≤ data (Asset.ValueOn).
+    /// Falhas aqui (ex.: dados de mercado indisponíveis) não impedem o relatório — as secções ficam de fora.
+    /// </summary>
+    private async Task<MonthlyReportExtrasDto?> BuildExtrasAsync(Guid householdId, Guid actingUserId, int year, int month, DashboardDto dashboard, CancellationToken ct)
+    {
+        try
+        {
+            var end = new DateOnly(year, month, DateTime.DaysInMonth(year, month));
+            var start = new DateOnly(year, month, 1).AddDays(-1); // último dia do mês anterior
+
+            var period = await _investmentService.GetPeriodAsync(householdId, start, end, ct);
+            var assets = await _assetRepository.GetByHouseholdIdAsync(householdId, ct);
+
+            // ── Investimentos ──
+            InvestmentsReportSection? inv = null;
+            var held = period?.Holdings.Where(h => h.HeldInPeriod).ToList() ?? new();
+            if (period != null && held.Count > 0)
+            {
+                var (abs, pct) = PortfolioPeriodMath.PeriodChange(period.StartValueEur, period.StartCostEur, period.EndValueEur, period.EndCostEur);
+                var movers = held.Select(h =>
+                {
+                    var (c, p) = PortfolioPeriodMath.PeriodChange(h.StartValueEur, h.StartCostEur, h.EndValueEur, h.EndCostEur);
+                    return new InvestmentMoverItem(string.IsNullOrWhiteSpace(h.Name) ? h.Symbol : h.Name, h.Symbol, Math.Round(c, 2), p);
+                });
+                var (gainers, losers) = PortfolioPeriodMath.TopMovers(movers, m => m.Change);
+                inv = new InvestmentsReportSection(period.EndValueEur, period.EndCostEur, period.EndCashEur, abs, pct,
+                    period.NetDepositsEur, gainers, losers);
+            }
+
+            // ── Património (só se houver investimentos ou bens; senão é igual às contas, já mostradas) ──
+            NetWorthReportSection? netWorth = null;
+            var hasAssets = assets.Any(a => a.ValueOn(end) != 0m || a.ValueOn(start) != 0m);
+            if (period != null || hasAssets)
+            {
+                var accountsEnd = dashboard.AccountBalancesAtPeriod.Sum(a => a.Balance);
+                // Mesmo cálculo dos "Saldos por conta" (inclui o ajuste das recorrentes), mas para o mês anterior.
+                var accountsStart = (await _dashboardService.GetDashboardAsync(householdId, actingUserId, start.Year, start.Month, trendMonths: 1, ct))
+                    .AccountBalancesAtPeriod.Sum(a => a.Balance);
+                var invEnd = period == null ? 0m : period.EndValueEur + period.EndCashEur;
+                var invStart = period == null ? 0m : period.StartValueEur + period.StartCashEur;
+                var assetsEnd = assets.Sum(a => a.ValueOn(end));
+                var assetsStart = assets.Sum(a => a.ValueOn(start));
+
+                var revaluations = new List<AssetRevaluationItem>();
+                foreach (var a in assets.OrderBy(a => a.Name))
+                {
+                    var baseId = a.GetBaseValuation()?.Id;
+                    var latestInMonth = a.Valuations
+                        .Where(v => v.Id != baseId)
+                        .Where(v => { var d = DateOnly.FromDateTime(v.Date); return d > start && d <= end; })
+                        .OrderByDescending(v => v.Date).ThenByDescending(v => v.CreatedAt)
+                        .FirstOrDefault();
+                    if (latestInMonth != null)
+                        revaluations.Add(new AssetRevaluationItem(a.Name, latestInMonth.Value));
+                }
+
+                netWorth = new NetWorthReportSection(accountsEnd, invEnd, assetsEnd,
+                    accountsStart + invStart + assetsStart, revaluations);
+            }
+
+            return netWorth == null && inv == null ? null : new MonthlyReportExtrasDto(netWorth, inv);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Report extras (net worth/investments) failed for household {HouseholdId} {Year}-{Month:00}; rendering without them", householdId, year, month);
+            return null;
+        }
     }
 
     private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
@@ -375,351 +456,588 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         return rows;
     }
 
-    private static string BuildHtmlDocument(DashboardDto d, int year, int month, IReadOnlyList<MemberRow>? memberBreakdown, string? logoDevToken)
+    // ── Template do relatório (v6): espelha o sistema de design da app (tokens.css / chartTheme.ts, tema claro) ──
+
+    /// <summary>Paleta categórica clara — espelho de <c>CHART_SERIES_LIGHT</c> (chartTheme.ts).</summary>
+    private static readonly string[] SeriesLight = { "#075e46", "#2563eb", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d", "#64748b" };
+
+    /// <summary>Cor por categoria — espelho de <c>CATEGORY_GROUP_COLORS</c>/<c>CATEGORY_GROUPS</c> (categoryMeta.ts).</summary>
+    private static readonly IReadOnlyDictionary<TransactionCategory, string> CategoryColors = BuildCategoryColors();
+
+    private static Dictionary<TransactionCategory, string> BuildCategoryColors()
     {
-        var culture = CultureInfo.GetCultureInfo("pt-PT");
-        var monthTitle = culture.DateTimeFormat.GetMonthName(month);
-        monthTitle = char.ToUpper(monthTitle[0], culture) + monthTitle.Substring(1);
+        var groups = new (string Color, TransactionCategory[] Categories)[]
+        {
+            ("#15803d", new[] { TransactionCategory.Salary, TransactionCategory.Investments, TransactionCategory.PurchaseRefunds, TransactionCategory.TaxRefund, TransactionCategory.BenefitsPensions, TransactionCategory.SelfEmployment, TransactionCategory.OtherIncome }),
+            ("#f59e0b", new[] { TransactionCategory.Groceries, TransactionCategory.Restaurants, TransactionCategory.Cafes }),
+            ("#3b82f6", new[] { TransactionCategory.Rent, TransactionCategory.HouseholdBills }),
+            ("#6366f1", new[] { TransactionCategory.Fuel, TransactionCategory.PublicTransport, TransactionCategory.Parking, TransactionCategory.CarMaintenance, TransactionCategory.TaxiRideshare }),
+            ("#8b5cf6", new[] { TransactionCategory.Pharmacy, TransactionCategory.Health, TransactionCategory.GymSports }),
+            ("#ec4899", new[] { TransactionCategory.PersonalCare, TransactionCategory.Gifts, TransactionCategory.Leisure, TransactionCategory.Travel, TransactionCategory.Donations, TransactionCategory.Pets, TransactionCategory.Subscriptions }),
+            ("#f97316", new[] { TransactionCategory.Shopping, TransactionCategory.Clothing, TransactionCategory.HomeFurniture, TransactionCategory.Electronics, TransactionCategory.CreditCard }),
+            ("#0ea5e9", new[] { TransactionCategory.Education, TransactionCategory.Childcare }),
+            ("#64748b", new[] { TransactionCategory.Taxes, TransactionCategory.FeesCommissions, TransactionCategory.ProfessionalServices, TransactionCategory.Insurance }),
+            ("#94a3b8", new[] { TransactionCategory.OtherExpense }),
+            ("#14b8a6", new[] { TransactionCategory.Transfer }),
+        };
+        var map = new Dictionary<TransactionCategory, string>();
+        foreach (var (color, cats) in groups)
+            foreach (var c in cats)
+                map[c] = color;
+        return map;
+    }
 
-        var expenseLabels = d.ExpensesByCategory.Select(x => x.CategoryName).ToList();
-        var expenseData = d.ExpensesByCategory.Select(x => (double)x.Amount).ToList();
-        var incomeLabels = d.IncomeByCategory.Select(x => x.CategoryName).ToList();
-        var incomeData = d.IncomeByCategory.Select(x => (double)x.Amount).ToList();
-        var trendLabels = d.MonthlyTrend.Select(x => x.Label).ToList();
-        var trendIncome = d.MonthlyTrend.Select(x => (double)x.Income).ToList();
-        var trendExpenses = d.MonthlyTrend.Select(x => (double)x.Expenses).ToList();
-        var trendYears = d.MonthlyTrend.Select(x => x.Year).ToList();
-        var trendMonthNums = d.MonthlyTrend.Select(x => x.Month).ToList();
+    /// <summary>
+    /// Cores das fatias do donut, como no <c>CategoryDoughnut.vue</c>: cor da categoria; se a cor já foi usada
+    /// (mesmo grupo), a repetida usa a próxima cor livre da paleta categórica.
+    /// </summary>
+    private static List<string> DonutColors(IEnumerable<TransactionCategory> categories)
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        var p = 0;
+        foreach (var cat in categories)
+        {
+            var col = CategoryColors.TryGetValue(cat, out var c) ? c : "#94a3b8";
+            if (used.Contains(col))
+            {
+                while (p < SeriesLight.Length * 2 && used.Contains(SeriesLight[p % SeriesLight.Length])) p++;
+                col = SeriesLight[p % SeriesLight.Length];
+                p++;
+            }
+            used.Add(col);
+            result.Add(col);
+        }
+        return result;
+    }
 
-        const string arrowUp = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"17 11 12 6 7 11\"/><line x1=\"12\" x2=\"12\" y1=\"6\" y2=\"18\"/></svg>";
-        const string arrowDown = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"7 13 12 18 17 13\"/><line x1=\"12\" x2=\"12\" y1=\"18\" y2=\"6\"/></svg>";
-        const string piggy = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.7-1 2-2h2v-4h-2c0-1-.5-1.5-1-2\"/><path d=\"M2 9.1C1.7 11 2 12 2 12\"/><circle cx=\"15.5\" cy=\"9.5\" r=\".5\" fill=\"currentColor\"/></svg>";
+    private sealed record CatItem(string Name, decimal Amount, decimal Percentage, string Color);
+
+    private static string H(string? s) => System.Net.WebUtility.HtmlEncode(s ?? string.Empty);
+
+    private const string ReportCss = """
+        *{box-sizing:border-box;}
+        html,body{margin:0;padding:0;background:#ffffff;}
+        /* Largura = área útil do A4 (210mm − 2×12mm): os gráficos medem-se à mesma largura no ecrã e na impressão (sem ficarem esticados). */
+        body{width:186mm;}
+        body{font-family:'Plus Jakarta Sans',system-ui,-apple-system,'Segoe UI',sans-serif;color:#1e293b;font-size:13px;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+        .num{font-variant-numeric:tabular-nums;white-space:nowrap;}
+        .micro{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#64748b;}
+        .muted{color:#64748b;}
+        .report-header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid #e8eaed;}
+        .brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;letter-spacing:-.01em;color:#0f172a;margin-bottom:18px;}
+        .brand svg{width:26px;height:26px;display:block;}
+        h1{margin:4px 0 2px;font-size:24px;font-weight:700;letter-spacing:-.02em;color:#0f172a;line-height:1.2;}
+        .header-sub{font-size:13px;color:#64748b;}
+        .header-meta{text-align:right;font-size:12px;color:#64748b;}
+        .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:20px;}
+        .kpi{border:1px solid #e8eaed;border-radius:16px;padding:16px;}
+        .kpi-val{margin-top:6px;font-size:19px;font-weight:700;letter-spacing:-.02em;color:#0f172a;}
+        .kpi-foot{margin-top:8px;min-height:20px;display:flex;align-items:center;gap:6px;font-size:12px;color:#64748b;}
+        .badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;}
+        .badge--success{background:#eaf4ee;color:#15803d;}
+        .badge--danger{background:#fef2f2;color:#dc2626;}
+        .badge--neutral{background:#f1f3f5;color:#475569;}
+        .card{border:1px solid #e8eaed;border-radius:16px;padding:20px;margin-bottom:20px;}
+        .card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;}
+        .card h2{margin:0;font-size:16px;font-weight:600;letter-spacing:-.01em;color:#0f172a;line-height:1.3;}
+        .card-sub{margin-top:2px;font-size:12px;color:#64748b;}
+        .empty{font-size:13px;color:#64748b;padding:8px 0;}
+        .dot{display:inline-block;width:8px;height:8px;border-radius:999px;flex-shrink:0;}
+        .donut{display:flex;align-items:center;gap:28px;}
+        .donut-chart{position:relative;flex:0 0 176px;width:176px;height:176px;}
+        .donut-chart canvas{max-width:100%;max-height:100%;}
+        .donut--stacked .donut-chart{margin:0 auto 16px;}
+        .donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0 26px;}
+        .donut-center-value{font-size:15px;font-weight:700;letter-spacing:-.02em;color:#0f172a;}
+        .legend{list-style:none;margin:0;padding:0;flex:1;min-width:0;}
+        .legend li{display:grid;grid-template-columns:8px minmax(0,1fr) auto 46px;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #f0f1f3;}
+        .legend li:last-child{border-bottom:0;}
+        .legend--cols{column-count:2;column-gap:28px;}
+        .legend--cols li{break-inside:avoid;}
+        .legend-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1e293b;}
+        .legend-val{font-weight:600;color:#0f172a;}
+        .legend-pct{font-size:12px;color:#64748b;text-align:right;}
+        table{width:100%;border-collapse:collapse;}
+        th{padding:0 0 8px;text-align:left;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#64748b;border-bottom:1px solid #e8eaed;}
+        td{padding:10px 0;font-size:13px;color:#1e293b;border-bottom:1px solid #f0f1f3;}
+        tr:last-child td{border-bottom:0;}
+        th+th,td+td{padding-left:12px;}
+        .r{text-align:right;}
+        .strong{font-weight:600;color:#0f172a;}
+        .neg{color:#dc2626;}
+        .name-cell{display:flex;align-items:center;gap:10px;}
+        .acc-logo{width:24px;height:24px;border-radius:6px;border:1px solid #e8eaed;object-fit:contain;background:#ffffff;flex-shrink:0;}
+        .acc-initial{display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#64748b;}
+        .split{margin-top:14px;padding-top:14px;border-top:1px solid #f0f1f3;}
+        .split-bar{display:flex;gap:2px;height:8px;margin-top:8px;border-radius:999px;overflow:hidden;}
+        .split-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:12px;color:#1e293b;}
+        .split-legend .item{display:inline-flex;align-items:center;gap:6px;}
+        .chart-legend{display:flex;gap:16px;font-size:12px;color:#64748b;white-space:nowrap;}
+        .chart-legend .item{display:inline-flex;align-items:center;gap:6px;}
+        .tile{border:1px solid #e8eaed;border-radius:12px;padding:14px 14px 10px;}
+        .tile+.tile{margin-top:12px;}
+        .tile-title{margin-bottom:8px;font-size:12px;font-weight:600;color:#475569;}
+        .chart-box{position:relative;height:190px;}
+        .chart-box canvas{max-width:100%;max-height:100%;}
+        .sankey{position:relative;display:flex;align-items:stretch;}
+        .sankey-col{position:relative;flex-shrink:0;}
+        .sankey-col-left,.sankey-col-right{width:156px;}
+        .sankey-col-center{display:flex;align-items:center;justify-content:center;width:96px;}
+        .sankey-svg{flex:1;min-width:60px;}
+        .sankey-node{position:absolute;left:0;right:0;display:flex;align-items:center;gap:8px;}
+        .sankey-col-left .sankey-node{justify-content:flex-end;}
+        .sankey-bar{flex-shrink:0;width:6px;height:100%;border-radius:3px;}
+        .sankey-label{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:0;max-width:calc(100% - 14px);height:32px;overflow:hidden;transform:translateY(-50%);}
+        .sankey-label-left{right:14px;align-items:flex-end;text-align:right;}
+        .sankey-label-right{left:14px;align-items:flex-start;text-align:left;}
+        .sankey-name{overflow:hidden;max-width:100%;font-size:12px;font-weight:600;line-height:1.25;color:#1e293b;white-space:nowrap;text-overflow:ellipsis;}
+        .sankey-amount{font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1.25;color:#64748b;white-space:nowrap;}
+        .sankey-center{position:absolute;left:0;right:0;display:flex;flex-direction:column;align-items:center;justify-content:center;}
+        .sankey-center-bar{position:absolute;left:50%;width:6px;height:100%;border-radius:3px;background:#15803d;transform:translateX(-50%);}
+        .sankey-center-label{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;padding:4px 8px;background:#ffffff;border:1px solid #e8eaed;border-radius:8px;}
+        .sankey-center-amount{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:#0f172a;white-space:nowrap;}
+        .sankey-center-sub{font-size:11px;color:#64748b;white-space:nowrap;}
+        .pos{color:#15803d;}
+        .nw-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+        .nw-total{font-size:26px;font-weight:700;letter-spacing:-.02em;color:#0f172a;line-height:1.2;}
+        .nw-delta{display:flex;align-items:center;gap:6px;font-size:12px;color:#64748b;}
+        .alloc-bar{display:flex;gap:2px;height:8px;margin:16px 0 14px;border-radius:999px;overflow:hidden;}
+        .alloc{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
+        .alloc .micro{display:flex;align-items:center;gap:6px;}
+        .alloc-val{margin-top:4px;font-size:15px;font-weight:600;color:#0f172a;}
+        .alloc-pct{margin-left:6px;font-size:12px;font-weight:500;color:#64748b;}
+        .notes{list-style:none;margin:14px 0 0;padding:12px 0 0;border-top:1px solid #f0f1f3;font-size:12px;color:#64748b;}
+        .notes li+li{margin-top:4px;}
+        .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;}
+        .stat{border:1px solid #e8eaed;border-radius:12px;padding:12px 14px;}
+        .stat-val{margin-top:4px;font-size:15px;font-weight:700;letter-spacing:-.01em;color:#0f172a;}
+        .stat-sub{margin-top:4px;min-height:18px;display:flex;align-items:center;gap:6px;font-size:12px;color:#64748b;}
+        .movers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:18px;}
+        .mover-list{list-style:none;margin:6px 0 0;padding:0;}
+        .mover-list li{display:grid;grid-template-columns:minmax(0,1fr) auto 50px;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid #f0f1f3;}
+        .mover-list li:last-child{border-bottom:0;}
+        .mover-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1e293b;}
+        .mover-sym{margin-left:6px;font-size:11px;color:#94a3b8;}
+        .mover-val{font-weight:600;}
+        .mover-pct{font-size:12px;color:#64748b;text-align:right;}
+        .report-footer{display:flex;justify-content:space-between;padding-top:12px;border-top:1px solid #e8eaed;font-size:11px;color:#94a3b8;}
+        @media print{
+          .card,.kpis{break-inside:avoid;}
+          .card-breakable{break-inside:auto;}
+          .keep-together,.legend li,tr{break-inside:avoid;}
+          .card-head{break-after:avoid;}
+        }
+        """;
+
+    // Gráficos: Chart.js (donuts, linha, barras) + Sankey em SVG/HTML — mesmas regras do chartTheme.ts (tema claro).
+    private const string ReportJs = """
+        const C={income:'#15803d',expense:'#dc2626',grid:'#f0f1f3',axis:'#94a3b8',text:'#1e293b',muted:'#64748b',strong:'#0f172a',surface:'#ffffff'};
+        const SERIES=['#075e46','#2563eb','#d97706','#7c3aed','#db2777','#0891b2','#65a30d','#64748b'];
+        const FONT={family:"'Plus Jakarta Sans', system-ui, sans-serif",size:11};
+        function alpha(hex,a){const h=hex.replace('#','');return 'rgba('+parseInt(h.slice(0,2),16)+','+parseInt(h.slice(2,4),16)+','+parseInt(h.slice(4,6),16)+','+a+')';}
+        function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+        function fmt(v){const n=v.toLocaleString('pt-PT',{useGrouping:'always',minimumFractionDigits:2,maximumFractionDigits:2});return D.currency==='EUR'?n+' €':n+' '+D.currency;}
+        function compact(v){if(!isFinite(v))return '';const a=Math.abs(v);try{return new Intl.NumberFormat('pt-PT',{style:'currency',currency:D.currency||'EUR',notation:'compact',maximumFractionDigits:a>=1000&&a<10000?1:0}).format(v);}catch(e){return String(v);}}
+        // Mais de 12 meses: anos anteriores agregados num só ponto, meses do último ano individuais.
+        function aggregateTrend(t){
+          if(t.labels.length<=12)return t;
+          const last=t.years[t.years.length-1];const yrs=[...new Set(t.years.filter(y=>y<last))];
+          const o={labels:[],income:[],expenses:[]};
+          yrs.forEach(y=>{let si=0,se=0;t.years.forEach((yy,i)=>{if(yy===y){si+=t.income[i];se+=t.expenses[i];}});o.labels.push(String(y));o.income.push(si);o.expenses.push(se);});
+          t.years.forEach((yy,i)=>{if(yy===last){o.labels.push(t.labels[i]);o.income.push(t.income[i]);o.expenses.push(t.expenses[i]);}});
+          return o;}
+        function scales(){return{
+          x:{grid:{display:false},border:{display:false},ticks:{color:C.axis,font:FONT,padding:8,maxRotation:0,autoSkip:true,maxTicksLimit:7}},
+          y:{beginAtZero:true,grid:{color:C.grid,drawTicks:false},border:{display:false,dash:[3,3]},ticks:{color:C.axis,font:FONT,padding:8,maxTicksLimit:5,callback:v=>compact(Number(v))}}};}
+        const BASE={responsive:true,maintainAspectRatio:false,animation:false,devicePixelRatio:2,events:[]};
+        function donut(id,s){const el=document.getElementById(id);if(!el||!s.data.length)return;
+          new Chart(el,{type:'doughnut',data:{labels:s.labels,datasets:[{data:s.data,backgroundColor:s.colors,borderColor:C.surface,borderWidth:2,borderRadius:4}]},
+            options:{...BASE,cutout:'72%',layout:{padding:4},plugins:{legend:{display:false},tooltip:{enabled:false}}}});}
+        function area(hex){return ctx=>{const a=ctx.chart.chartArea;if(!a)return alpha(hex,.04);const g=ctx.chart.ctx.createLinearGradient(0,a.top,0,a.bottom);g.addColorStop(0,alpha(hex,.08));g.addColorStop(1,alpha(hex,0));return g;};}
+        function line(color,label,data){return{label,data,borderColor:color,borderWidth:2,backgroundColor:area(color),fill:true,tension:.3,pointRadius:0,borderCapStyle:'round',borderJoinStyle:'round'};}
+        function bar(color,label,data){return{label,data,backgroundColor:color,borderRadius:6,borderSkipped:false,maxBarThickness:28,categoryPercentage:.7,barPercentage:.88};}
+        function trendCharts(){const t=aggregateTrend(D.trend);
+          const l=document.getElementById('cTrend');
+          if(l)new Chart(l,{type:'line',data:{labels:t.labels,datasets:[line(C.income,'Receitas',t.income),line(C.expense,'Despesas',t.expenses)]},options:{...BASE,plugins:{legend:{display:false},tooltip:{enabled:false}},scales:scales()}});
+          const b=document.getElementById('cBar');
+          if(b)new Chart(b,{type:'bar',data:{labels:t.labels,datasets:[bar(C.income,'Receitas',t.income),bar(C.expense,'Despesas',t.expenses)]},options:{...BASE,plugins:{legend:{display:false},tooltip:{enabled:false}},scales:scales()}});}
+        // Sankey — porta do TransactionsView.vue (receitas na cor de receita; despesas com a paleta sem o verde da marca).
+        function buildSankey(){
+          const c=document.getElementById('sankey');if(!c)return;
+          const inc=D.inc,exp=D.exp;
+          const totalInc=inc.data.reduce((a,b)=>a+b,0),totalExp=exp.data.reduce((a,b)=>a+b,0);
+          if(totalInc===0&&totalExp===0)return;
+          const gap=18,minH=4,W=200,LABEL_H=32;
+          const H=Math.max(280,Math.max(inc.labels.length,exp.labels.length,1)*40+40);
+          c.style.height=H+'px';
+          const expPalette=SERIES.slice(1);
+          function layoutLabels(nodes){const half=LABEL_H/2;let prev=-Infinity;
+            nodes.forEach(n=>{const v=Math.max(n.y+n.h/2,prev+LABEL_H,half);n.ly=v;prev=v;});
+            let next=Infinity;for(let i=nodes.length-1;i>=0;i--){const v=Math.min(nodes[i].ly,next-LABEL_H,H-half);nodes[i].ly=v;next=v;}}
+          function nodes(kind,s,scaleTotal){if(!s.labels.length)return[];const n=s.labels.length;
+            const itemsTotal=s.data.reduce((a,b)=>a+b,0);const ratio=scaleTotal>0?itemsTotal/scaleTotal:1;
+            const extra=Math.max(0,(H-(n-1)*gap)*ratio-n*minH);
+            const out=s.labels.map((name,i)=>({name,amount:s.data[i],color:kind==='income'?C.income:expPalette[i%expPalette.length],h:minH+(itemsTotal>0?(s.data[i]/itemsTotal)*extra:0),y:0,ly:0}));
+            let yy=0;out.forEach(nd=>{nd.y=yy;yy+=nd.h+gap;});const off=(H-(yy-gap))/2;out.forEach(nd=>{nd.y+=off;});
+            layoutLabels(out);return out;}
+          const iN=nodes('income',inc,totalInc),eN=nodes('expense',exp,totalExp);
+          const centerH=iN.length?Math.max(40,iN.reduce((s,n)=>s+n.h,0)):40;const centerTop=(H-centerH)/2;
+          function path(sy,sH,dy,dH){const cx=W*.5;return 'M0,'+sy+' C'+cx+','+sy+' '+cx+','+dy+' '+W+','+dy+' L'+W+','+(dy+dH)+' C'+cx+','+(dy+dH)+' '+cx+','+(sy+sH)+' 0,'+(sy+sH)+' Z';}
+          const iTot=iN.reduce((s,n)=>s+n.h,0);let dY=centerTop;
+          const iL=iN.map(n=>{const dH=(n.h/iTot)*centerH;const p=path(n.y,n.h,dY,dH);dY+=dH;return{p,color:n.color};});
+          const eCH=centerH*Math.min(1,totalInc>0?totalExp/totalInc:1);const eTot=eN.reduce((s,n)=>s+n.h,0);let sY=centerTop;
+          const eL=eN.map(n=>{const sH=eTot>0?(n.h/eTot)*eCH:eCH/eN.length;const p=path(sY,sH,n.y,n.h);sY+=sH;return{p,color:n.color};});
+          const label=(n,side)=>'<span class="sankey-label sankey-label-'+side+'" style="top:'+(n.ly-n.y)+'px"><span class="sankey-name">'+esc(n.name)+'</span><span class="sankey-amount">'+fmt(n.amount)+'</span></span>';
+          const svg=links=>'<svg class="sankey-svg" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" style="height:'+H+'px">'+links.map(l=>'<path d="'+l.p+'" fill="'+l.color+'" fill-opacity="0.12"/>').join('')+'</svg>';
+          let h='<div class="sankey-col sankey-col-left" style="height:'+H+'px">';
+          iN.forEach(n=>{h+='<div class="sankey-node" style="top:'+n.y+'px;height:'+n.h+'px">'+label(n,'left')+'<div class="sankey-bar" style="background:'+n.color+'"></div></div>';});
+          h+='</div>'+svg(iL);
+          h+='<div class="sankey-col sankey-col-center" style="height:'+H+'px"><div class="sankey-center" style="top:'+centerTop+'px;height:'+centerH+'px"><div class="sankey-center-bar"></div><span class="sankey-center-label"><span class="sankey-center-amount">'+fmt(totalInc)+'</span><span class="sankey-center-sub">Total receitas</span></span></div></div>';
+          h+=svg(eL)+'<div class="sankey-col sankey-col-right" style="height:'+H+'px">';
+          eN.forEach(n=>{h+='<div class="sankey-node" style="top:'+n.y+'px;height:'+n.h+'px"><div class="sankey-bar" style="background:'+n.color+'"></div>'+label(n,'right')+'</div>';});
+          h+='</div>';c.innerHTML=h;}
+        function init(){
+          if(window.Chart){Chart.defaults.font=FONT;Chart.defaults.color=C.axis;donut('cInc',D.inc);donut('cExp',D.exp);trendCharts();}
+          buildSankey();}
+        // Espera pela Plus Jakarta Sans (o canvas não re-renderiza quando a fonte chega), com limite de tempo.
+        const fontsReady=document.fonts&&document.fonts.load?Promise.all(['400','600','700'].map(w=>document.fonts.load(w+" 12px 'Plus Jakarta Sans'"))):Promise.resolve();
+        Promise.race([fontsReady,new Promise(r=>setTimeout(r,1500))]).catch(()=>{}).then(init);
+        """;
+
+    private const string LogoSvg = "<svg viewBox=\"0 0 32 32\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#075E46\"/><g fill=\"#fff\" transform=\"translate(9.04 7.68) scale(0.756)\"><polygon points=\"0 0 20 0 16.25 5 0 5\"/><polygon points=\"7.5 7.5 16.5 7.5 12.75 12.5 7.5 12.5\"/><polygon points=\"0 7.5 5 7.5 5 17 0 22\"/></g></svg>";
+
+    private static string BuildHtmlDocument(DashboardDto d, int year, int month, IReadOnlyList<MemberRow>? memberBreakdown, MonthlyReportExtrasDto? extras, string? logoDevToken)
+    {
+        var culture = PtPt;
+        var monthName = culture.DateTimeFormat.GetMonthName(month);
+        var monthTitle = char.ToUpper(monthName[0], culture) + monthName.Substring(1);
+        var cur = d.Currency;
+
+        var expColors = DonutColors(d.ExpensesByCategory.Select(x => x.Category));
+        var incColors = DonutColors(d.IncomeByCategory.Select(x => x.Category));
+        var expItems = d.ExpensesByCategory.Select((x, i) => new CatItem(x.CategoryName, x.Amount, x.Percentage, expColors[i])).ToList();
+        var incItems = d.IncomeByCategory.Select((x, i) => new CatItem(x.CategoryName, x.Amount, x.Percentage, incColors[i])).ToList();
 
         var sb = new StringBuilder();
-        sb.AppendLine("<!DOCTYPE html><html><head><meta charset=\"utf-8\"/>");
-        sb.AppendLine("<style>");
-        sb.AppendLine("*{box-sizing:border-box;}");
-        sb.AppendLine("body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;margin:0;padding:20px;color:#1a1a1a;background:#f8fafc;}");
-        sb.AppendLine("h1{font-size:22px;margin:0 0 2px;font-weight:700;}");
-        sb.AppendLine(".sub{color:#64748b;font-size:12px;margin-bottom:20px;}");
-        // KPI cards
-        sb.AppendLine(".kpis{display:flex;gap:12px;margin-bottom:22px;}");
-        sb.AppendLine(".kpi{background:#fff;border-radius:10px;padding:14px 18px;flex:1;box-shadow:0 1px 3px rgba(0,0,0,.06);border:1px solid #f1f5f9;}");
-        sb.AppendLine(".kpi-header{display:flex;align-items:center;gap:6px;margin-bottom:6px;}");
-        sb.AppendLine(".kpi-label{font-size:11px;text-transform:uppercase;color:#94a3b8;font-weight:600;letter-spacing:.3px;}");
-        sb.AppendLine(".kpi-icon{display:flex;align-items:center;}");
-        sb.AppendLine(".kpi-icon--income{color:#16a34a;}");
-        sb.AppendLine(".kpi-icon--expense{color:#dc2626;}");
-        sb.AppendLine(".kpi-icon--savings{color:#ca8a04;}");
-        sb.AppendLine(".kpi-val{font-size:17px;font-weight:700;white-space:nowrap;}");
-        // Panels
-        sb.AppendLine(".panel{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.06);border:1px solid #f1f5f9;margin-bottom:16px;}");
-        sb.AppendLine(".panel h2{font-size:14px;margin:0 0 12px;font-weight:600;color:#334155;}");
-        // Conta com logo
-        sb.AppendLine(".acc{display:inline-flex;align-items:center;gap:8px;}");
-        sb.AppendLine(".acc-logo{width:20px;height:20px;border-radius:4px;object-fit:contain;background:#fff;border:1px solid #eef2f7;}");
-        // Category row: chart + table side by side, card grows with table
-        sb.AppendLine(".cat-row{display:flex;gap:16px;align-items:flex-start;}");
-        sb.AppendLine(".cat-chart{width:220px;min-width:220px;height:220px;position:relative;flex-shrink:0;}");
-        sb.AppendLine(".cat-chart canvas{max-width:100%;max-height:100%;}");
-        sb.AppendLine(".cat-table{flex:1;min-width:0;}");
-        // Stacked variant: chart on top, table below — used when many categories
-        sb.AppendLine(".cat-stacked .cat-chart{width:100%;min-width:0;height:260px;max-width:320px;margin:0 auto 12px;}");
-        sb.AppendLine(".cat-stacked{display:block;}");
-        // Tables
-        sb.AppendLine("table{width:100%;border-collapse:collapse;font-size:12px;}");
-        sb.AppendLine("th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #f1f5f9;}");
-        sb.AppendLine("th{color:#64748b;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.3px;}");
-        sb.AppendLine("td{color:#334155;}");
-        // Full-width chart
-        sb.AppendLine(".chart-full{position:relative;height:280px;}");
-        sb.AppendLine(".chart-full canvas{max-width:100%;max-height:100%;}");
-        // Sankey — matches dashboard TransactionsView
-        sb.AppendLine(".sankey{display:flex;align-items:stretch;position:relative;gap:0;}");
-        sb.AppendLine(".sankey-col{position:relative;flex-shrink:0;}");
-        sb.AppendLine(".sankey-col-left,.sankey-col-right{width:110px;}");
-        sb.AppendLine(".sankey-col-center{display:flex;align-items:center;justify-content:center;width:80px;flex-shrink:0;}");
-        sb.AppendLine(".sankey-svg{flex:1;height:100%;min-width:60px;}");
-        sb.AppendLine(".sankey-node{position:absolute;left:0;right:0;display:flex;align-items:center;gap:6px;}");
-        sb.AppendLine(".sankey-col-left .sankey-node{justify-content:flex-end;}");
-        sb.AppendLine(".sankey-col-right .sankey-node{justify-content:flex-start;}");
-        sb.AppendLine(".sankey-node-bar{width:5px;height:100%;border-radius:3px;flex-shrink:0;}");
-        sb.AppendLine(".sankey-node-label{display:flex;flex-direction:column;gap:1px;overflow:hidden;min-width:0;}");
-        sb.AppendLine(".sankey-node-label-left{text-align:right;align-items:flex-end;order:-1;}");
-        sb.AppendLine(".sankey-node-label-right{text-align:left;align-items:flex-start;}");
-        sb.AppendLine(".sankey-node-name{font-size:11px;font-weight:600;color:#334155;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2;}");
-        sb.AppendLine(".sankey-node-amount{font-size:10px;font-weight:500;color:#94a3b8;white-space:nowrap;line-height:1.2;}");
-        sb.AppendLine(".sankey-center-node{display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;}");
-        sb.AppendLine(".sankey-center-bar{position:absolute;left:50%;transform:translateX(-50%);width:5px;height:100%;border-radius:3px;background:linear-gradient(180deg,#059669 0%,#10b981 100%);}");
-        sb.AppendLine(".sankey-center-label{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;background:#fff;padding:4px 6px;border-radius:6px;}");
-        sb.AppendLine(".sankey-center-amount{font-size:12px;font-weight:700;color:#334155;white-space:nowrap;}");
-        sb.AppendLine(".sankey-center-sub{font-size:9px;color:#94a3b8;}");
-        sb.AppendLine("@media print{.panel{break-inside:avoid;}.panel-breakable{break-inside:auto;}.panel-breakable .cat-chart{break-inside:avoid;}.panel-breakable .cat-table{break-inside:auto;}.keep-together{break-inside:avoid;}.kpis{break-inside:avoid;}}");
-        sb.AppendLine("</style>");
+        sb.AppendLine("<!DOCTYPE html><html lang=\"pt-PT\"><head><meta charset=\"utf-8\"/>");
+        sb.AppendLine("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"/><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin/>");
+        sb.AppendLine("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap\"/>");
+        sb.Append("<style>").Append(ReportCss).AppendLine("</style>");
         sb.AppendLine("<script src=\"https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js\"></script>");
         sb.AppendLine("</head><body>");
 
-        // Header
-        sb.AppendLine($"<h1>Relatório mensal — {monthTitle} {year}</h1>");
-        sb.AppendLine("<p class=\"sub\">Resumo gerado automaticamente (Finora)</p>");
-
-        // KPI cards with icons
-        sb.AppendLine("<div class=\"kpis\">");
-        sb.AppendLine(Kpi("Receitas", d.MonthlyIncome, d.Currency, arrowUp, "income"));
-        sb.AppendLine(Kpi("Despesas", d.MonthlyExpenses, d.Currency, arrowDown, "expense"));
-        sb.AppendLine(Kpi("Poupança", d.MonthlySavings, d.Currency, piggy, "savings"));
-        sb.AppendLine(KpiPlain("Saldo total", d.TotalBalance, d.Currency));
+        // ── Cabeçalho ──
+        sb.AppendLine("<header class=\"report-header\"><div>");
+        sb.AppendLine($"<div class=\"brand\">{LogoSvg}<span>FinoraFlow</span></div>");
+        sb.AppendLine("<div class=\"micro\">Relatório mensal</div>");
+        sb.AppendLine($"<h1>{H(monthTitle)} {year}</h1>");
+        sb.AppendLine($"<div class=\"header-sub\">Resumo das suas finanças em {H(monthName)} de {year}.</div>");
         sb.AppendLine("</div>");
+        sb.AppendLine($"<div class=\"header-meta\">Período<br/><span class=\"strong num\">01/{month:00}/{year} – {DateTime.DaysInMonth(year, month):00}/{month:00}/{year}</span></div>");
+        sb.AppendLine("</header>");
+
+        // ── KPIs (valores neutros; verde/vermelho só nas variações) ──
+        var prevYm = new DateTime(year, month, 1).AddMonths(-1);
+        var prev = d.MonthlyTrend.FirstOrDefault(t => t.Year == prevYm.Year && t.Month == prevYm.Month);
+        sb.AppendLine("<div class=\"kpis\">");
+        var vsPrev = $"vs. {MonthsShort[prevYm.Month - 1]}";
+        sb.AppendLine(Kpi("Receitas", d.MonthlyIncome, cur, DeltaBadge(d.MonthlyIncome, prev?.Income, higherIsGood: true, vsPrev)));
+        sb.AppendLine(Kpi("Despesas", d.MonthlyExpenses, cur, DeltaBadge(d.MonthlyExpenses, prev?.Expenses, higherIsGood: false, vsPrev)));
+        string savingsFoot;
+        if (d.MonthlyIncome > 0)
+        {
+            var rate = d.MonthlySavings / d.MonthlyIncome * 100m;
+            savingsFoot = $"<span class=\"badge {(rate >= 0 ? "badge--success" : "badge--danger")}\">{Pct(rate)}</span><span>das receitas</span>";
+        }
+        else savingsFoot = "<span>Sem receitas no mês</span>";
+        sb.AppendLine(Kpi("Poupança", d.MonthlySavings, cur, savingsFoot));
+        var nAcc = d.AccountBalancesAtPeriod.Count;
+        sb.AppendLine(Kpi("Saldo total", d.TotalBalance, cur, nAcc > 0 ? $"<span>{nAcc} {(nAcc == 1 ? "conta" : "contas")}</span>" : ""));
+        sb.AppendLine("</div>");
+
+        // ── Património no fim do mês (contas + investimentos + bens e valores) ──
+        if (extras?.NetWorth is { } nw)
+            AppendNetWorthCard(sb, nw, cur, year, month, MonthsShort[prevYm.Month - 1]);
+
+        // ── Investimentos (resumo do mês) ──
+        if (extras?.Investments is { } inv)
+            AppendInvestmentsCard(sb, inv, cur);
 
         // ── Por membro (apenas Couple) ──
         if (memberBreakdown is { Count: > 0 })
         {
-            string[] palette = { "#166534", "#2563eb", "#7c3aed", "#0891b2" };
+            var colors = new List<string>();
+            var ci = 0;
+            foreach (var r in memberBreakdown)
+                colors.Add(r.Name == "Sem responsável" ? "#94a3b8" : SeriesLight[ci++ % SeriesLight.Length]);
             var totalExp = memberBreakdown.Sum(r => r.Expenses);
 
-            sb.AppendLine("<div class=\"panel\">");
-            sb.AppendLine("<h2>Por membro</h2>");
-            sb.AppendLine("<table><thead><tr><th>Membro</th><th style=\"text-align:right\">Receitas</th><th style=\"text-align:right\">Despesas</th><th style=\"text-align:right\">Saldo</th></tr></thead><tbody>");
-            foreach (var r in memberBreakdown)
+            sb.AppendLine("<section class=\"card\">");
+            sb.AppendLine("<div class=\"card-head\"><div><h2>Por membro</h2><div class=\"card-sub\">Receitas e despesas atribuídas a cada responsável.</div></div></div>");
+            sb.AppendLine("<table><thead><tr><th>Membro</th><th class=\"r\">Receitas</th><th class=\"r\">Despesas</th><th class=\"r\">Saldo</th></tr></thead><tbody>");
+            for (var i = 0; i < memberBreakdown.Count; i++)
             {
-                var saldoColor = r.Savings < 0 ? "#dc2626" : "#166534";
+                var r = memberBreakdown[i];
                 sb.AppendLine(
-                    $"<tr><td>{System.Net.WebUtility.HtmlEncode(r.Name)}</td>" +
-                    $"<td style=\"text-align:right\">{Money(r.Income, d.Currency)}</td>" +
-                    $"<td style=\"text-align:right\">{Money(r.Expenses, d.Currency)}</td>" +
-                    $"<td style=\"text-align:right;font-weight:600;color:{saldoColor}\">{Money(r.Savings, d.Currency)}</td></tr>");
+                    $"<tr><td><span class=\"name-cell\"><span class=\"dot\" style=\"background:{colors[i]}\"></span>{H(r.Name)}</span></td>" +
+                    $"<td class=\"r num\">{Money(r.Income, cur)}</td>" +
+                    $"<td class=\"r num\">{Money(r.Expenses, cur)}</td>" +
+                    $"<td class=\"r num strong{(r.Savings < 0 ? " neg" : "")}\">{Money(r.Savings, cur)}</td></tr>");
             }
             sb.AppendLine("</tbody></table>");
 
             if (totalExp > 0)
             {
-                sb.AppendLine("<p style=\"margin:14px 0 6px;font-size:12px;color:#64748b\">Repartição das despesas</p>");
-                sb.AppendLine("<div style=\"display:flex;width:100%;height:14px;border-radius:7px;overflow:hidden;background:#f1f5f9\">");
-                var idx = 0;
-                foreach (var r in memberBreakdown)
+                sb.AppendLine("<div class=\"split\"><div class=\"micro\">Repartição das despesas</div><div class=\"split-bar\">");
+                for (var i = 0; i < memberBreakdown.Count; i++)
                 {
-                    if (r.Expenses > 0)
-                    {
-                        var pct = ((double)(r.Expenses / totalExp) * 100).ToString("0.##", CultureInfo.InvariantCulture);
-                        var color = r.Name == "Sem responsável" ? "#94a3b8" : palette[idx % palette.Length];
-                        sb.AppendLine($"<div style=\"width:{pct}%;background:{color}\"></div>");
-                    }
-                    idx++;
+                    if (memberBreakdown[i].Expenses <= 0) continue;
+                    var pct = ((double)(memberBreakdown[i].Expenses / totalExp) * 100).ToString("0.##", CultureInfo.InvariantCulture);
+                    sb.AppendLine($"<div style=\"width:{pct}%;background:{colors[i]}\"></div>");
                 }
-                sb.AppendLine("</div>");
-
-                sb.AppendLine("<div style=\"display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;font-size:12px;color:#334155\">");
-                idx = 0;
-                foreach (var r in memberBreakdown)
+                sb.AppendLine("</div><div class=\"split-legend\">");
+                for (var i = 0; i < memberBreakdown.Count; i++)
                 {
-                    if (r.Expenses > 0)
-                    {
-                        var pct = ((double)(r.Expenses / totalExp) * 100).ToString("0.#", PtPt); // legenda: vírgula pt-PT
-                        var color = r.Name == "Sem responsável" ? "#94a3b8" : palette[idx % palette.Length];
-                        sb.AppendLine($"<span style=\"display:inline-flex;align-items:center;gap:5px\"><span style=\"width:10px;height:10px;border-radius:2px;background:{color};display:inline-block\"></span>{System.Net.WebUtility.HtmlEncode(r.Name)} {pct}%</span>");
-                    }
-                    idx++;
+                    var r = memberBreakdown[i];
+                    if (r.Expenses <= 0) continue;
+                    sb.AppendLine($"<span class=\"item\"><span class=\"dot\" style=\"background:{colors[i]}\"></span>{H(r.Name)} <span class=\"muted num\">{Pct(r.Expenses / totalExp * 100m)}</span></span>");
                 }
-                sb.AppendLine("</div>");
+                sb.AppendLine("</div></div>");
             }
-            sb.AppendLine("</div>");
+            sb.AppendLine("</section>");
         }
 
-        // ── Receitas: pie chart on top + detail table below ──
-        var incomeStacked = d.IncomeByCategory.Count > 6;
-        sb.AppendLine(incomeStacked ? "<div class=\"panel panel-breakable\">" : "<div class=\"panel\">");
-        // Título + gráfico nunca se separam numa quebra de página (só a tabela pode continuar na seguinte).
-        sb.AppendLine("<div class=\"keep-together\"><h2>Receitas por categoria</h2>");
-        sb.AppendLine("<div class=\"cat-row cat-stacked\">");
-        sb.AppendLine("<div class=\"cat-chart\"><canvas id=\"cInc\"></canvas></div></div></div>");
-        sb.AppendLine("<div class=\"cat-row cat-stacked\">");
-        sb.AppendLine("<div class=\"cat-table\">");
-        sb.AppendLine("<table><thead><tr><th>Categoria</th><th>Valor</th><th>%</th></tr></thead><tbody>");
-        foreach (var row in d.IncomeByCategory)
-            sb.AppendLine($"<tr><td>{System.Net.WebUtility.HtmlEncode(row.CategoryName)}</td><td>{Money(row.Amount, d.Currency)}</td><td>{Pct(row.Percentage)}</td></tr>");
-        sb.AppendLine("</tbody></table></div></div></div>");
+        // ── Receitas / Despesas por categoria (donut + legenda HTML) ──
+        AppendCategoryCard(sb, "Receitas por categoria", "De onde veio o dinheiro este mês.", "cInc", incItems, cur, "Sem receitas registadas neste mês.");
+        AppendCategoryCard(sb, "Despesas por categoria", "Para onde foi o dinheiro este mês.", "cExp", expItems, cur, "Sem despesas registadas neste mês.");
 
-        // ── Despesas: pie chart on top + detail table below ──
-        var expenseStacked = d.ExpensesByCategory.Count > 6;
-        sb.AppendLine(expenseStacked ? "<div class=\"panel panel-breakable\">" : "<div class=\"panel\">");
-        sb.AppendLine("<div class=\"keep-together\"><h2>Despesas por categoria</h2>");
-        sb.AppendLine("<div class=\"cat-row cat-stacked\">");
-        sb.AppendLine("<div class=\"cat-chart\"><canvas id=\"cExp\"></canvas></div></div></div>");
-        sb.AppendLine("<div class=\"cat-row cat-stacked\">");
-        sb.AppendLine("<div class=\"cat-table\">");
-        sb.AppendLine("<table><thead><tr><th>Categoria</th><th>Valor</th><th>%</th></tr></thead><tbody>");
-        foreach (var row in d.ExpensesByCategory)
-            sb.AppendLine($"<tr><td>{System.Net.WebUtility.HtmlEncode(row.CategoryName)}</td><td>{Money(row.Amount, d.Currency)}</td><td>{Pct(row.Percentage)}</td></tr>");
-        sb.AppendLine("</tbody></table></div></div></div>");
+        // ── Fluxo (Sankey) ──
+        if (incItems.Count > 0 || expItems.Count > 0)
+        {
+            sb.AppendLine("<section class=\"card\">");
+            sb.AppendLine("<div class=\"card-head\"><div><h2>Fluxo de receitas e despesas</h2><div class=\"card-sub\">Como as receitas do mês se distribuíram pelas despesas.</div></div></div>");
+            sb.AppendLine("<div id=\"sankey\" class=\"sankey\"></div>");
+            sb.AppendLine("</section>");
+        }
 
-        // ── Sankey: income categories → total → expense categories ──
-        sb.AppendLine("<div class=\"panel\">");
-        sb.AppendLine("<h2>Fluxo de receitas e despesas</h2>");
-        sb.AppendLine("<div id=\"sankeyContainer\" class=\"sankey\"></div>");
-        sb.AppendLine("</div>");
-
-        // ── Saldos por conta (full width) ──
+        // ── Saldos por conta ──
         if (d.AccountBalancesAtPeriod.Count > 0)
         {
-            sb.AppendLine("<div class=\"panel\">");
-            sb.AppendLine("<h2>Saldos por conta (fim do período)</h2>");
-            sb.AppendLine("<table><thead><tr><th>Conta</th><th style=\"text-align:right\">Saldo</th></tr></thead><tbody>");
+            sb.AppendLine("<section class=\"card\">");
+            sb.AppendLine("<div class=\"card-head\"><div><h2>Saldos por conta</h2><div class=\"card-sub\">Saldo de cada conta no fim do período.</div></div></div>");
+            sb.AppendLine("<table><thead><tr><th>Conta</th><th class=\"r\">Saldo</th></tr></thead><tbody>");
             foreach (var a in d.AccountBalancesAtPeriod)
             {
                 var logoUrl = AccountLogoUrl(a.LogoDomain, logoDevToken);
-                var nameCell = logoUrl != null
-                    ? $"<span class=\"acc\"><img class=\"acc-logo\" src=\"{System.Net.WebUtility.HtmlEncode(logoUrl)}\" alt=\"\"/>{System.Net.WebUtility.HtmlEncode(a.Name)}</span>"
-                    : System.Net.WebUtility.HtmlEncode(a.Name);
-                sb.AppendLine($"<tr><td>{nameCell}</td><td style=\"text-align:right;font-weight:600\">{Money(a.Balance, a.Currency)}</td></tr>");
+                var initial = string.IsNullOrWhiteSpace(a.Name) ? "?" : a.Name.Trim()[..1].ToUpper(culture);
+                var logo = logoUrl != null
+                    ? $"<img class=\"acc-logo\" src=\"{H(logoUrl)}\" alt=\"\"/>"
+                    : $"<span class=\"acc-logo acc-initial\">{H(initial)}</span>";
+                sb.AppendLine($"<tr><td><span class=\"name-cell\">{logo}{H(a.Name)}</span></td><td class=\"r num strong{(a.Balance < 0 ? " neg" : "")}\">{Money(a.Balance, a.Currency)}</td></tr>");
             }
-            sb.AppendLine("</tbody></table></div>");
+            sb.AppendLine("</tbody></table></section>");
         }
 
-        // ── Tendência mensal — title inside the card ──
-        sb.AppendLine("<div class=\"panel\">");
-        sb.AppendLine("<h2>Tendência mensal — Evolução</h2>");
-        sb.AppendLine("<div class=\"chart-full\"><canvas id=\"cTrend\"></canvas></div>");
-        sb.AppendLine("</div>");
+        // ── Tendência mensal (linha + barras em tiles) ──
+        if (d.MonthlyTrend.Count > 0)
+        {
+            sb.AppendLine("<section class=\"card\">");
+            sb.AppendLine("<div class=\"card-head\"><div><h2>Tendência mensal</h2><div class=\"card-sub\">Receitas e despesas dos últimos meses.</div></div>");
+            sb.AppendLine("<div class=\"chart-legend\"><span class=\"item\"><span class=\"dot\" style=\"background:#15803d\"></span>Receitas</span><span class=\"item\"><span class=\"dot\" style=\"background:#dc2626\"></span>Despesas</span></div></div>");
+            sb.AppendLine("<div class=\"tile\"><div class=\"tile-title\">Evolução</div><div class=\"chart-box\"><canvas id=\"cTrend\"></canvas></div></div>");
+            sb.AppendLine("<div class=\"tile\"><div class=\"tile-title\">Receitas vs. despesas</div><div class=\"chart-box\"><canvas id=\"cBar\"></canvas></div></div>");
+            sb.AppendLine("</section>");
+        }
 
-        sb.AppendLine("<div class=\"panel\">");
-        sb.AppendLine("<h2>Tendência mensal — Receitas vs Despesas</h2>");
-        sb.AppendLine("<div class=\"chart-full\"><canvas id=\"cBar\"></canvas></div>");
-        sb.AppendLine("</div>");
+        sb.AppendLine($"<footer class=\"report-footer\"><span>Gerado automaticamente pelo FinoraFlow</span><span>Relatório de {H(monthName)} de {year}</span></footer>");
 
-        // ── JavaScript ──
-        var el = JsonSerializer.Serialize(expenseLabels, JsonHtmlSafe);
-        var ed = JsonSerializer.Serialize(expenseData, JsonHtmlSafe);
-        var il = JsonSerializer.Serialize(incomeLabels, JsonHtmlSafe);
-        var ida = JsonSerializer.Serialize(incomeData, JsonHtmlSafe);
-        var tl = JsonSerializer.Serialize(trendLabels, JsonHtmlSafe);
-        var ti = JsonSerializer.Serialize(trendIncome, JsonHtmlSafe);
-        var te = JsonSerializer.Serialize(trendExpenses, JsonHtmlSafe);
-
-        var ty = JsonSerializer.Serialize(trendYears, JsonHtmlSafe);
-        var tm = JsonSerializer.Serialize(trendMonthNums, JsonHtmlSafe);
-
-        sb.AppendLine("<script>");
-        sb.AppendLine($"const expenseLabels={el};const expenseData={ed};");
-        sb.AppendLine($"const incomeLabels={il};const incomeData={ida};");
-        sb.AppendLine($"const rawTrendLabels={tl};const rawTrendIncome={ti};const rawTrendExpenses={te};");
-        sb.AppendLine($"const trendYears={ty};const trendMonthNums={tm};");
-        // Smart aggregation: if >12 data points, group complete past years into single entries
-        sb.AppendLine("function aggregateTrend(labels,income,expenses,years,months){");
-        sb.AppendLine("  if(labels.length<=12) return {labels,income,expenses};");
-        sb.AppendLine("  const lastYear=years[years.length-1];");
-        sb.AppendLine("  const yearSet=[...new Set(years.filter(y=>y<lastYear))];");
-        sb.AppendLine("  const aLabels=[],aIncome=[],aExpenses=[];");
-        sb.AppendLine("  yearSet.forEach(yr=>{let si=0,se=0;for(let i=0;i<labels.length;i++){if(years[i]===yr){si+=income[i];se+=expenses[i];}}aLabels.push(String(yr));aIncome.push(si);aExpenses.push(se);});");
-        sb.AppendLine("  for(let i=0;i<labels.length;i++){if(years[i]===lastYear){aLabels.push(labels[i]);aIncome.push(income[i]);aExpenses.push(expenses[i]);}}");
-        sb.AppendLine("  return {labels:aLabels,income:aIncome,expenses:aExpenses};}");
-        sb.AppendLine("const _agg=aggregateTrend(rawTrendLabels,rawTrendIncome,rawTrendExpenses,trendYears,trendMonthNums);");
-        sb.AppendLine("const trendLabels=_agg.labels;const trendIncome=_agg.income;const trendExpenses=_agg.expenses;");
-        sb.AppendLine("const palette=['#2563eb','#16a34a','#dc2626','#ca8a04','#9333ea','#0891b2','#ea580c','#4f46e5'];");
-
-        // Pie chart
-        sb.AppendLine("function pieChart(id,labels,data){const ctx=document.getElementById(id);if(!ctx||!labels.length)return;const bg=labels.map((_,i)=>palette[i%palette.length]);new Chart(ctx,{type:'doughnut',data:{labels,datasets:[{data,backgroundColor:bg,borderWidth:2,borderColor:'#fff'}]},options:{responsive:true,maintainAspectRatio:false,cutout:'55%',layout:{padding:4},plugins:{legend:{position:'bottom',labels:{padding:8,font:{size:10},usePointStyle:true,pointStyle:'circle'}}}}});}");
-
-        // Line chart
-        sb.AppendLine("function trendChart(){const ctx=document.getElementById('cTrend');if(!ctx)return;new Chart(ctx,{type:'line',data:{labels:trendLabels,datasets:[{label:'Receitas',data:trendIncome,borderColor:'#16a34a',backgroundColor:'rgba(22,163,74,.12)',fill:true,tension:.3,pointRadius:4,pointBackgroundColor:'#16a34a'},{label:'Despesas',data:trendExpenses,borderColor:'#dc2626',backgroundColor:'rgba(220,38,38,.08)',fill:true,tension:.3,pointRadius:4,pointBackgroundColor:'#dc2626'}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{usePointStyle:true,padding:12,font:{size:11}}}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,grid:{color:'rgba(0,0,0,.04)'}}}}});}");
-
-        // Bar chart
-        sb.AppendLine("function barChart(){const ctx=document.getElementById('cBar');if(!ctx)return;new Chart(ctx,{type:'bar',data:{labels:trendLabels,datasets:[{label:'Receitas',data:trendIncome,backgroundColor:'rgba(5,150,105,.75)',borderColor:'#059669',borderWidth:1,borderRadius:4},{label:'Despesas',data:trendExpenses,backgroundColor:'rgba(220,38,38,.75)',borderColor:'#dc2626',borderWidth:1,borderRadius:4}]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{labels:{usePointStyle:true,padding:12,font:{size:11}}}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,grid:{color:'rgba(0,0,0,.04)'}}}}});}");
-
-        // Sankey builder — matches dashboard TransactionsView exactly
-        sb.AppendLine("function buildSankey(){");
-        sb.AppendLine("const c=document.getElementById('sankeyContainer');if(!c)return;");
-        sb.AppendLine("const totalInc=incomeData.reduce((a,b)=>a+b,0);const totalExp=expenseData.reduce((a,b)=>a+b,0);");
-        sb.AppendLine("if(totalInc===0&&totalExp===0)return;");
-        // Category colors matching frontend
-        sb.AppendLine("const catColors={'Salário':'#059669','Freelance':'#10b981','Investimento':'#0ea5e9','Presente':'#8b5cf6','Reembolso':'#6366f1','Alimentação':'#f97316','Transportes':'#eab308','Habitação':'#ef4444','Utilidades':'#84cc16','Saúde':'#ec4899','Entretenimento':'#a855f7','Compras':'#f43f5e','Educação':'#14b8a6','Outro':'#94a3b8','Transferência':'#2563eb'};");
-        sb.AppendLine("function getColor(name){return catColors[name]||palette[0];}");
-        // Layout constants
-        sb.AppendLine("const nodeGap=18,minH=4,svgW=200;");
-        sb.AppendLine("const maxNodes=Math.max(incomeLabels.length,expenseLabels.length,1);");
-        sb.AppendLine("const H=Math.max(280,maxNodes*40+40);c.style.height=H+'px';");
-        // buildNodes — exactly like dashboard buildSankeyNodes
-        sb.AppendLine("function buildNodes(labels,data,scaleTotal){");
-        sb.AppendLine("  if(!labels.length)return[];const n=labels.length;const gapsTotal=(n-1)*nodeGap;");
-        sb.AppendLine("  const itemsTotal=data.reduce((s,v)=>s+v,0);const ratio=scaleTotal>0?itemsTotal/scaleTotal:1;");
-        sb.AppendLine("  const barsH=(H-gapsTotal)*ratio;const baseTotal=n*minH;const extra=Math.max(0,barsH-baseTotal);");
-        sb.AppendLine("  const nodes=labels.map((name,i)=>({name,amount:data[i],color:getColor(name),h:minH+(itemsTotal>0?(data[i]/itemsTotal)*extra:0),y:0}));");
-        sb.AppendLine("  let yy=0;nodes.forEach(nd=>{nd.y=yy;yy+=nd.h+nodeGap;});");
-        sb.AppendLine("  const totalUsed=yy-nodeGap;const offset=(H-totalUsed)/2;nodes.forEach(nd=>{nd.y+=offset;});return nodes;}");
-        sb.AppendLine("const incNodes=buildNodes(incomeLabels,incomeData,totalInc);");
-        sb.AppendLine("const expNodes=buildNodes(expenseLabels,expenseData,totalExp);");
-        // Center height = sum of income bar heights
-        sb.AppendLine("const centerH=Math.max(40,incNodes.reduce((s,n)=>s+n.h,0));const centerTop=(H-centerH)/2;");
-        // makePath — filled shape with bezier curves (same as dashboard makeSankeyPath)
-        sb.AppendLine("function makePath(sy,sH,dy,dH,w){const cx=w*0.5;return 'M0,'+sy+' C'+cx+','+sy+' '+cx+','+dy+' '+w+','+dy+' L'+w+','+(dy+dH)+' C'+cx+','+(dy+dH)+' '+cx+','+(sy+sH)+' 0,'+(sy+sH)+' Z';}");
-        sb.AppendLine("function hexRgba(hex,a){const r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);return 'rgba('+r+','+g+','+b+','+a+')';}");
-        sb.AppendLine("function fmt(v){return v.toLocaleString('pt-PT',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';}");
-        // Build income links (income nodes → center)
-        sb.AppendLine("const incTotal=incNodes.reduce((s,n)=>s+n.h,0);let incDestY=centerTop;");
-        sb.AppendLine("const incLinks=incNodes.map(n=>{const dH=(n.h/incTotal)*centerH;const p=makePath(n.y,n.h,incDestY,dH,svgW);incDestY+=dH;return{path:p,color:hexRgba(n.color,0.35)};});");
-        // Build expense links (center → expense nodes)
-        sb.AppendLine("const expRatio=totalInc>0?totalExp/totalInc:1;const expCenterH=centerH*Math.min(1,expRatio);");
-        sb.AppendLine("const expTotal=expNodes.reduce((s,n)=>s+n.h,0);let expSrcY=centerTop;");
-        sb.AppendLine("const expLinks=expNodes.map(n=>{const sH=expTotal>0?(n.h/expTotal)*expCenterH:expCenterH/expNodes.length;const p=makePath(expSrcY,sH,n.y,n.h,svgW);expSrcY+=sH;return{path:p,color:hexRgba(n.color,0.35)};});");
-        // Render HTML
-        sb.AppendLine("let html='';");
-        // Left column: labels on left, bar on right
-        sb.AppendLine("html+='<div class=\"sankey-col sankey-col-left\" style=\"height:'+H+'px\">';");
-        sb.AppendLine("incNodes.forEach(n=>{html+='<div class=\"sankey-node\" style=\"top:'+n.y+'px;height:'+n.h+'px\">';");
-        sb.AppendLine("html+='<span class=\"sankey-node-label sankey-node-label-left\"><span class=\"sankey-node-name\">'+n.name+'</span><span class=\"sankey-node-amount\">'+fmt(n.amount)+'</span></span>';");
-        sb.AppendLine("html+='<div class=\"sankey-node-bar\" style=\"background:'+n.color+'\"></div></div>';});");
-        sb.AppendLine("html+='</div>';");
-        // Left SVG — filled paths
-        sb.AppendLine("html+='<svg class=\"sankey-svg\" viewBox=\"0 0 '+svgW+' '+H+'\" preserveAspectRatio=\"none\" style=\"height:'+H+'px\">';");
-        sb.AppendLine("incLinks.forEach(l=>{html+='<path d=\"'+l.path+'\" fill=\"'+l.color+'\"/>';});");
-        sb.AppendLine("html+='</svg>';");
-        // Center column
-        sb.AppendLine("html+='<div class=\"sankey-col sankey-col-center\" style=\"height:'+H+'px\">';");
-        sb.AppendLine("html+='<div class=\"sankey-center-node\" style=\"height:'+centerH+'px;position:absolute;top:'+centerTop+'px\">';");
-        sb.AppendLine("html+='<div class=\"sankey-center-bar\"></div>';");
-        sb.AppendLine("html+='<span class=\"sankey-center-label\"><span class=\"sankey-center-amount\">'+fmt(totalInc)+'</span><span class=\"sankey-center-sub\">Total receitas</span></span>';");
-        sb.AppendLine("html+='</div></div>';");
-        // Right SVG — filled paths
-        sb.AppendLine("html+='<svg class=\"sankey-svg\" viewBox=\"0 0 '+svgW+' '+H+'\" preserveAspectRatio=\"none\" style=\"height:'+H+'px\">';");
-        sb.AppendLine("expLinks.forEach(l=>{html+='<path d=\"'+l.path+'\" fill=\"'+l.color+'\"/>';});");
-        sb.AppendLine("html+='</svg>';");
-        // Right column: bar on left, labels on right
-        sb.AppendLine("html+='<div class=\"sankey-col sankey-col-right\" style=\"height:'+H+'px\">';");
-        sb.AppendLine("expNodes.forEach(n=>{html+='<div class=\"sankey-node\" style=\"top:'+n.y+'px;height:'+n.h+'px\">';");
-        sb.AppendLine("html+='<div class=\"sankey-node-bar\" style=\"background:'+n.color+'\"></div>';");
-        sb.AppendLine("html+='<span class=\"sankey-node-label sankey-node-label-right\"><span class=\"sankey-node-name\">'+n.name+'</span><span class=\"sankey-node-amount\">'+fmt(n.amount)+'</span></span></div>';});");
-        sb.AppendLine("html+='</div>';");
-        sb.AppendLine("c.innerHTML=html;}");
-
-        sb.AppendLine("pieChart('cInc',incomeLabels,incomeData);pieChart('cExp',expenseLabels,expenseData);buildSankey();trendChart();barChart();");
-        sb.AppendLine("</script></body></html>");
-
+        // ── Dados para os gráficos ──
+        var data = new
+        {
+            currency = cur,
+            inc = new { labels = incItems.Select(x => x.Name), data = incItems.Select(x => (double)x.Amount), colors = incItems.Select(x => x.Color) },
+            exp = new { labels = expItems.Select(x => x.Name), data = expItems.Select(x => (double)x.Amount), colors = expItems.Select(x => x.Color) },
+            trend = new
+            {
+                labels = d.MonthlyTrend.Select(x => x.Label),
+                income = d.MonthlyTrend.Select(x => (double)x.Income),
+                expenses = d.MonthlyTrend.Select(x => (double)x.Expenses),
+                years = d.MonthlyTrend.Select(x => x.Year),
+            },
+        };
+        sb.Append("<script>const D=").Append(JsonSerializer.Serialize(data, JsonHtmlSafe)).AppendLine(";");
+        sb.Append(ReportJs).AppendLine("</script></body></html>");
         return sb.ToString();
     }
 
-    private static string Kpi(string label, decimal value, string currency, string icon, string variant)
-        => $"<div class=\"kpi\"><div class=\"kpi-header\"><span class=\"kpi-label\">{System.Net.WebUtility.HtmlEncode(label)}</span><span class=\"kpi-icon kpi-icon--{variant}\">{icon}</span></div><div class=\"kpi-val\">{Money(value, currency)}</div></div>";
+    /// <summary>
+    /// Cartão de categorias: donut (total ao centro) + legenda HTML (ponto, nome, valor, %).
+    /// Com muitas categorias, o donut fica por cima (título + donut nunca se separam) e a legenda em 2 colunas pode continuar na página seguinte.
+    /// </summary>
+    private static void AppendCategoryCard(StringBuilder sb, string title, string subtitle, string canvasId, IReadOnlyList<CatItem> items, string currency, string emptyText)
+    {
+        var head = $"<div class=\"card-head\"><div><h2>{H(title)}</h2><div class=\"card-sub\">{H(subtitle)}</div></div></div>";
+        if (items.Count == 0)
+        {
+            sb.AppendLine($"<section class=\"card\">{head}<div class=\"empty\">{H(emptyText)}</div></section>");
+            return;
+        }
 
-    private static string KpiPlain(string label, decimal value, string currency)
-        => $"<div class=\"kpi\"><div class=\"kpi-header\"><span class=\"kpi-label\">{System.Net.WebUtility.HtmlEncode(label)}</span></div><div class=\"kpi-val\">{Money(value, currency)}</div></div>";
+        var total = items.Sum(x => x.Amount);
+        var chart = $"<div class=\"donut-chart\"><canvas id=\"{canvasId}\"></canvas><div class=\"donut-center\"><span class=\"micro\">Total</span><span class=\"donut-center-value num\">{Money(total, currency)}</span></div></div>";
+        var stacked = items.Count > 10;
+
+        var legend = new StringBuilder();
+        legend.Append(stacked ? "<ul class=\"legend legend--cols\">" : "<ul class=\"legend\">");
+        foreach (var it in items)
+            legend.Append($"<li><span class=\"dot\" style=\"background:{it.Color}\"></span><span class=\"legend-name\">{H(it.Name)}</span><span class=\"legend-val num\">{Money(it.Amount, currency)}</span><span class=\"legend-pct num\">{Pct(it.Percentage)}</span></li>");
+        legend.Append("</ul>");
+
+        if (stacked)
+            sb.AppendLine($"<section class=\"card card-breakable donut--stacked\"><div class=\"keep-together\">{head}{chart}</div>{legend}</section>");
+        else
+            sb.AppendLine($"<section class=\"card\">{head}<div class=\"donut\">{chart}{legend}</div></section>");
+    }
+
+    /// <summary>Valor com sinal explícito ("+1 240,00 €" / "−80,00 €").</summary>
+    private static string SignedMoney(decimal v, string currency)
+        => v > 0 ? "+" + Money(v, currency) : v < 0 ? "−" + Money(-v, currency) : Money(0m, currency);
+
+    private static string SignedPct(decimal v)
+        => v > 0 ? "+" + Pct(v) : v < 0 ? "−" + Pct(-v) : Pct(0m);
+
+    private static void AppendNetWorthCard(StringBuilder sb, NetWorthReportSection nw, string cur, int year, int month, string prevShort)
+    {
+        var lastDay = DateTime.DaysInMonth(year, month);
+        sb.AppendLine("<section class=\"card\">");
+        sb.AppendLine($"<div class=\"card-head\"><div><h2>Património no fim do mês</h2><div class=\"card-sub\">Contas, investimentos e bens e valores a {lastDay:00}/{month:00}/{year}.</div></div></div>");
+
+        var total = nw.Total;
+        var delta = total - nw.PreviousTotal;
+        sb.Append($"<div class=\"nw-top\"><span class=\"nw-total num\">{Money(total, cur)}</span>");
+        if (nw.PreviousTotal != 0m || delta != 0m)
+        {
+            var pctTxt = nw.PreviousTotal != 0m ? $" ({SignedPct(delta / Math.Abs(nw.PreviousTotal) * 100m)})" : "";
+            var cls = delta > 0 ? "badge--success" : delta < 0 ? "badge--danger" : "badge--neutral";
+            sb.Append($"<span class=\"nw-delta\"><span class=\"badge {cls} num\">{SignedMoney(delta, cur)}{pctTxt}</span><span>vs. {H(prevShort)}</span></span>");
+        }
+        sb.AppendLine("</div>");
+
+        // Cores = ordem da paleta categórica clara (igual ao dashboard da app).
+        var parts = new (string Label, decimal Value, string Color)[]
+        {
+            ("Contas", nw.Accounts, SeriesLight[0]),
+            ("Investimentos", nw.Investments, SeriesLight[1]),
+            ("Bens e valores", nw.Assets, SeriesLight[2]),
+        };
+        var positive = parts.Sum(p => Math.Max(0m, p.Value));
+        if (positive > 0m)
+        {
+            sb.Append("<div class=\"alloc-bar\">");
+            foreach (var p in parts.Where(p => p.Value > 0m))
+                sb.Append($"<div style=\"width:{((double)(p.Value / positive) * 100).ToString("0.##", CultureInfo.InvariantCulture)}%;background:{p.Color}\"></div>");
+            sb.AppendLine("</div>");
+        }
+        else sb.AppendLine("<div style=\"height:14px\"></div>");
+
+        sb.Append("<div class=\"alloc\">");
+        foreach (var p in parts)
+        {
+            var pct = total != 0m ? Pct(p.Value / total * 100m) : Pct(0m);
+            sb.Append($"<div><div class=\"micro\"><span class=\"dot\" style=\"background:{p.Color}\"></span>{H(p.Label)}</div><div class=\"alloc-val num\">{Money(p.Value, cur)}<span class=\"alloc-pct\">{pct}</span></div></div>");
+        }
+        sb.AppendLine("</div>");
+
+        if (nw.Revaluations.Count > 0)
+        {
+            sb.Append("<ul class=\"notes\">");
+            foreach (var r in nw.Revaluations)
+                sb.Append($"<li>{H(r.Name)} reavaliado: <span class=\"num\">{Money(r.Value, cur)}</span></li>");
+            sb.AppendLine("</ul>");
+        }
+        sb.AppendLine("</section>");
+    }
+
+    private static void AppendInvestmentsCard(StringBuilder sb, InvestmentsReportSection inv, string cur)
+    {
+        sb.AppendLine("<section class=\"card\">");
+        sb.AppendLine("<div class=\"card-head\"><div><h2>Investimentos</h2><div class=\"card-sub\">Carteira no fim do mês, em euros.</div></div></div>");
+        sb.Append("<div class=\"stats\">");
+
+        var cashSub = inv.UninvestedCash > 0m ? $"<span>+ {Money(inv.UninvestedCash, cur)} por investir</span>" : "";
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">Valor de mercado</div><div class=\"stat-val num\">{Money(inv.Value, cur)}</div><div class=\"stat-sub num\">{cashSub}</div></div>");
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">Investido</div><div class=\"stat-val num\">{Money(inv.Cost, cur)}</div><div class=\"stat-sub\"><span>Custo das posições</span></div></div>");
+
+        var cls = inv.MonthChange > 0 ? "pos" : inv.MonthChange < 0 ? "neg" : "";
+        var badge = inv.MonthChangePct is { } p
+            ? $"<span class=\"badge {(p > 0 ? "badge--success" : p < 0 ? "badge--danger" : "badge--neutral")} num\">{SignedPct(p)}</span>"
+            : "";
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">Resultado do mês</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.MonthChange, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
+
+        var depSub = inv.NetDeposits == 0m ? "<span>Sem depósitos</span>" : inv.NetDeposits > 0m ? "<span>Entradas líquidas</span>" : "<span>Levantamentos líquidos</span>";
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">Depósitos no mês</div><div class=\"stat-val num\">{Money(inv.NetDeposits, cur)}</div><div class=\"stat-sub\">{depSub}</div></div>");
+        sb.AppendLine("</div>");
+
+        if (inv.Gainers.Count > 0 || inv.Losers.Count > 0)
+        {
+            sb.Append("<div class=\"movers\">");
+            AppendMovers(sb, "Maiores subidas", inv.Gainers, cur, "Sem subidas este mês.");
+            AppendMovers(sb, "Maiores descidas", inv.Losers, cur, "Sem descidas este mês.");
+            sb.AppendLine("</div>");
+        }
+        sb.AppendLine("</section>");
+    }
+
+    private static void AppendMovers(StringBuilder sb, string title, IReadOnlyList<InvestmentMoverItem> items, string cur, string emptyText)
+    {
+        sb.Append($"<div><div class=\"micro\">{H(title)}</div>");
+        if (items.Count == 0)
+        {
+            sb.Append($"<div class=\"empty\">{H(emptyText)}</div></div>");
+            return;
+        }
+        sb.Append("<ul class=\"mover-list\">");
+        foreach (var m in items)
+        {
+            var sym = !string.IsNullOrWhiteSpace(m.Symbol) && !string.Equals(m.Symbol, m.Name, StringComparison.OrdinalIgnoreCase)
+                ? $"<span class=\"mover-sym\">{H(m.Symbol)}</span>" : "";
+            var cls = m.Change > 0 ? "pos" : "neg";
+            var pct = m.ChangePct is { } p ? SignedPct(p) : "";
+            sb.Append($"<li><span class=\"mover-name\">{H(m.Name)}{sym}</span><span class=\"mover-val num {cls}\">{SignedMoney(m.Change, cur)}</span><span class=\"mover-pct num\">{pct}</span></li>");
+        }
+        sb.Append("</ul></div>");
+    }
+
+    private static string Kpi(string label, decimal value, string currency, string footHtml)
+        => $"<div class=\"kpi\"><div class=\"micro\">{H(label)}</div><div class=\"kpi-val num\">{Money(value, currency)}</div><div class=\"kpi-foot\">{footHtml}</div></div>";
+
+    /// <summary>Badge de variação face ao mês anterior (verde = favorável; nas despesas, descer é favorável).</summary>
+    private static string DeltaBadge(decimal current, decimal? previous, bool higherIsGood, string vsLabel)
+    {
+        if (previous is not { } p || p <= 0)
+            return "<span>Sem mês anterior para comparar</span>";
+        var delta = (current - p) / p * 100m;
+        if (Math.Abs(delta) < 0.05m)
+            return $"<span class=\"badge badge--neutral\">{Pct(0m)}</span><span>{H(vsLabel)}</span>";
+        var good = delta > 0 == higherIsGood;
+        var sign = delta > 0 ? "+" : "−";
+        return $"<span class=\"badge {(good ? "badge--success" : "badge--danger")}\">{sign}{Pct(Math.Abs(delta))}</span><span>{H(vsLabel)}</span>";
+    }
+
+    private static readonly string[] MonthsShort = { "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez." };
+
 
     private static readonly CultureInfo PtPt = CultureInfo.GetCultureInfo("pt-PT");
-    // Igual ao Intl 'pt-PT' do browser (app e gráficos do relatório): sem separador de milhares abaixo de 10 000.
-    private static readonly NumberFormatInfo PtPtNoGrouping = CreateNoGrouping();
-    private static NumberFormatInfo CreateNoGrouping()
-    {
-        var nf = (NumberFormatInfo)PtPt.NumberFormat.Clone();
-        nf.NumberGroupSeparator = string.Empty;
-        return nf;
-    }
 
     /// <summary>
     /// Valor monetário em pt-PT, independente da cultura da máquina (no servidor Linux a cultura por defeito
-    /// daria "2,250.00"). "1 234,56 €" para EUR; outras moedas mantêm o código ("1 234,56 USD").
+    /// daria "2,250.00"). Milhares sempre separados ("5 550,00 €"), igual à app (`PT_GROUPING`) e ao `fmt()` JS.
+    /// "1 234,56 €" para EUR; outras moedas mantêm o código ("1 234,56 USD").
     /// </summary>
     public static string Money(decimal value, string currency)
     {
-        var nf = Math.Abs(value) < 10_000m ? PtPtNoGrouping : PtPt.NumberFormat;
-        var number = value.ToString("N2", nf);
+        var number = value.ToString("N2", PtPt);
         return string.Equals(currency, "EUR", StringComparison.OrdinalIgnoreCase) ? $"{number} €" : $"{number} {currency}";
     }
 
