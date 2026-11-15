@@ -34,4 +34,8 @@ public record CreateRecurringTransactionRequest
     /// <summary>Non-monthly reference month (1-12) where the amount is charged. Null = spread across 12 months.</summary>
     [Range(1, 12)]
     public int? AnnualMonth { get; init; }
+
+    /// <summary>Dia do mês (1-31) em que acontece; nos meses mais curtos, o último dia. Null = dia 1.</summary>
+    [Range(1, 31)]
+    public int? DayOfMonth { get; init; }
 }
