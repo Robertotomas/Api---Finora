@@ -21,7 +21,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     /// changes layout — the background generator re-renders any stored report whose
     /// <see cref="MonthlyReport.TemplateVersion"/> is lower, so existing PDFs pick up the new layout.
     /// </summary>
-    public const int CurrentTemplateVersion = 6; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app
+    public const int CurrentTemplateVersion = 7; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app; v7: "fundos livres" (antes "por investir")
 
     private readonly IDashboardService _dashboardService;
     private readonly IMonthlyReportRepository _monthlyReportRepository;
@@ -965,7 +965,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         sb.AppendLine("<div class=\"card-head\"><div><h2>Investimentos</h2><div class=\"card-sub\">Carteira no fim do mês, em euros.</div></div></div>");
         sb.Append("<div class=\"stats\">");
 
-        var cashSub = inv.UninvestedCash > 0m ? $"<span>+ {Money(inv.UninvestedCash, cur)} por investir</span>" : "";
+        var cashSub = inv.UninvestedCash > 0m ? $"<span>+ {Money(inv.UninvestedCash, cur)} em fundos livres</span>" : "";
         sb.Append($"<div class=\"stat\"><div class=\"micro\">Valor de mercado</div><div class=\"stat-val num\">{Money(inv.Value, cur)}</div><div class=\"stat-sub num\">{cashSub}</div></div>");
         sb.Append($"<div class=\"stat\"><div class=\"micro\">Investido</div><div class=\"stat-val num\">{Money(inv.Cost, cur)}</div><div class=\"stat-sub\"><span>Custo das posições</span></div></div>");
 

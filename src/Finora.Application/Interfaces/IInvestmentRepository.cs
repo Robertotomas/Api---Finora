@@ -29,8 +29,28 @@ public interface IInvestmentRepository
 
     /// <summary>Grava vários depósitos de uma vez (import).</summary>
     Task AddDepositsAsync(IEnumerable<InvestmentDeposit> deposits, CancellationToken cancellationToken = default);
+    /// <summary>Outros movimentos de caixa da corretora (juros, taxas, spinoffs). Lança se a tabela não existir.</summary>
+    Task<IReadOnlyList<InvestmentCashMovement>> GetCashMovementsByHouseholdIdAsync(Guid householdId, CancellationToken cancellationToken = default);
+    Task AddCashMovementsAsync(IEnumerable<InvestmentCashMovement> movements, CancellationToken cancellationToken = default);
 
     Task<InvestmentDeposit?> GetDepositByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task UpdateDepositAsync(InvestmentDeposit deposit, CancellationToken cancellationToken = default);
     Task DeleteDepositAsync(InvestmentDeposit deposit, CancellationToken cancellationToken = default);
+
+    /// <summary>Dividendos do agregado (mais antigo primeiro).</summary>
+    Task<IReadOnlyList<InvestmentDividend>> GetDividendsByHouseholdIdAsync(Guid householdId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<InvestmentDividend>> GetDividendsByHoldingIdAsync(Guid holdingId, CancellationToken cancellationToken = default);
+    Task AddDividendsAsync(IEnumerable<InvestmentDividend> dividends, CancellationToken cancellationToken = default);
+    Task<InvestmentDividend?> GetDividendByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task UpdateDividendAsync(InvestmentDividend dividend, CancellationToken cancellationToken = default);
+    Task DeleteDividendAsync(InvestmentDividend dividend, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Taxa de conversão da corretora do agregado (%); 0 sem definição. Lança exceção de esquema
+    /// (SchemaGuard) se a tabela HouseholdSettings ainda não existir.
+    /// </summary>
+    Task<decimal> GetBrokerFxFeePercentAsync(Guid householdId, CancellationToken cancellationToken = default);
+
+    /// <summary>Grava a taxa de conversão da corretora do agregado (cria a linha de definições se faltar).</summary>
+    Task SetBrokerFxFeePercentAsync(Guid householdId, decimal percent, CancellationToken cancellationToken = default);
 }

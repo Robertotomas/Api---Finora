@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Finora.Application.DTOs.Dashboard;
 using Finora.Application.Interfaces;
 using Finora.Domain.Enums;
+using Finora.Infrastructure.Persistence;
 using Finora.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -261,12 +262,22 @@ public class DashboardController : ControllerBase
             // manuais são sempre EUR; os da XTB também).
             var brokerTxs = (await _investmentRepository.GetByHouseholdIdAsync(householdId.Value, cancellationToken))
                 .SelectMany(h => h.Transactions).ToList();
+            // Dividendos líquidos ficam na corretora como dinheiro livre (tabela em falta → sem dividendos).
+            IReadOnlyList<Finora.Domain.Entities.InvestmentDividend> brokerDividends;
+            try { brokerDividends = await _investmentRepository.GetDividendsByHouseholdIdAsync(householdId.Value, cancellationToken); }
+            catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex)) { brokerDividends = Array.Empty<Finora.Domain.Entities.InvestmentDividend>(); }
+            // Outros movimentos de caixa da corretora (juros, taxas, spinoffs) — também fundos livres.
+            IReadOnlyList<Finora.Domain.Entities.InvestmentCashMovement> brokerCashMoves;
+            try { brokerCashMoves = await _investmentRepository.GetCashMovementsByHouseholdIdAsync(householdId.Value, cancellationToken); }
+            catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex)) { brokerCashMoves = Array.Empty<Finora.Domain.Entities.InvestmentCashMovement>(); }
             decimal BrokerCashOn(DateOnly day)
             {
                 var deps = investmentDeposits.Where(d => DateOnly.FromDateTime(d.Date) <= day).ToList();
                 if (deps.Count == 0) return 0m;
                 return BrokerCashMath.UninvestedCashEur(true, deps.Sum(d => d.Amount),
-                    brokerTxs.Where(t => DateOnly.FromDateTime(t.Date) <= day));
+                    brokerTxs.Where(t => DateOnly.FromDateTime(t.Date) <= day),
+                    brokerDividends.Where(v => DateOnly.FromDateTime(v.Date) <= day).Sum(v => v.NetEur),
+                    brokerCashMoves.Where(m => DateOnly.FromDateTime(m.Date) <= day).Sum(m => m.Amount));
             }
 
             // 6. Build cumulative transaction effects per account up to each day (forward approach)

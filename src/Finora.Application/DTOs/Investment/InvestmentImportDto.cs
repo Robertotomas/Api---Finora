@@ -36,14 +36,61 @@ public class BrokerDepositDto
     public string ExternalId { get; set; } = string.Empty;
 }
 
+/// <summary>Outro movimento de caixa da corretora (juros, taxas, spinoffs) — só conta para os Fundos livres.</summary>
+public class BrokerCashMovementDto
+{
+    /// <summary>Data (yyyy-MM-dd).</summary>
+    public string Date { get; set; } = string.Empty;
+    /// <summary>Montante com sinal (+ entrada, − saída).</summary>
+    public decimal Amount { get; set; }
+    public string Currency { get; set; } = "EUR";
+    /// <summary>"interest" | "fee" | "spinoff" | "other".</summary>
+    public string Kind { get; set; } = "other";
+    public string? Description { get; set; }
+    /// <summary>Chave estável (ex.: "xtb:{id}") para deduplicação.</summary>
+    public string ExternalId { get; set; } = string.Empty;
+}
+
 /// <summary>Pedido de importação (transações já parseadas no cliente).</summary>
 public class BrokerImportRequest
 {
     public List<BrokerTradeDto> Items { get; set; } = new();
     /// <summary>Depósitos/levantamentos do extrato (para a métrica "Depósitos").</summary>
     public List<BrokerDepositDto> Deposits { get; set; } = new();
+    /// <summary>Dividendos do extrato (líquidos de retenção), para o retorno total.</summary>
+    public List<BrokerDividendDto> Dividends { get; set; } = new();
+    /// <summary>Outros movimentos de caixa (juros, taxas, spinoffs), para os Fundos livres.</summary>
+    public List<BrokerCashMovementDto> CashMovements { get; set; } = new();
     /// <summary>true se o parser do cliente detetou linhas que não conseguiu interpretar.</summary>
     public bool HasUnparsedRows { get; set; }
+    /// <summary>
+    /// Amostras para inferir a taxa de conversão da corretora (só usadas no dry-run): operações em moeda
+    /// estrangeira com o montante em € efetivamente debitado/creditado.
+    /// </summary>
+    public List<BrokerFxSampleDto> FxSamples { get; set; } = new();
+}
+
+/// <summary>Operação em moeda estrangeira com o montante em € efetivo (para inferir a taxa de conversão).</summary>
+public class BrokerFxSampleDto
+{
+    public string Currency { get; set; } = string.Empty;
+    /// <summary>Data (yyyy-MM-dd).</summary>
+    public string Date { get; set; } = string.Empty;
+    public InvestmentOperation Operation { get; set; }
+    public decimal Quantity { get; set; }
+    public decimal UnitPrice { get; set; }
+    /// <summary>Montante em € (sem sinal) pago na compra / recebido na venda.</summary>
+    public decimal AmountEur { get; set; }
+}
+
+/// <summary>Taxa de conversão estimada a partir do extrato.</summary>
+public class FxFeeEstimateDto
+{
+    /// <summary>Percentagem (ex.: 0,5), arredondada a 0,05 e limitada a 0–5.</summary>
+    public decimal Percent { get; set; }
+    /// <summary>"inferred" (montante em € vs. câmbio BCE).</summary>
+    public string Source { get; set; } = "inferred";
+    public int SampleSize { get; set; }
 }
 
 /// <summary>Resultado da importação de um extrato de corretora.</summary>
@@ -69,6 +116,15 @@ public class InvestmentImportResultDto
 
     /// <summary>Depósitos/levantamentos novos gravados (ou que o seriam em dry-run).</summary>
     public int DepositsImported { get; set; }
+
+    /// <summary>Dividendos novos gravados (ou que o seriam em dry-run).</summary>
+    public int DividendsImported { get; set; }
+
+    /// <summary>Outros movimentos de caixa novos (juros, taxas, spinoffs) gravados (ou que o seriam em dry-run).</summary>
+    public int CashMovementsImported { get; set; }
+
+    /// <summary>Taxa de conversão inferida do extrato (só em dry-run; null sem amostras suficientes).</summary>
+    public FxFeeEstimateDto? FxFeeEstimate { get; set; }
 
     public List<InvestmentImportItemDto> Items { get; set; } = new();
 }

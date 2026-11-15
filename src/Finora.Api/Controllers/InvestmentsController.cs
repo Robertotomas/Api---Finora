@@ -149,6 +149,134 @@ public class InvestmentsController : ControllerBase
         return Ok(summary);
     }
 
+    /* ── Dividendos ── */
+
+    private const string DividendsUnavailableMessage = "Os dividendos ainda não estão disponíveis. Tente novamente mais tarde.";
+
+    private ObjectResult InvestmentsLocked()
+        => StatusCode(StatusCodes.Status403Forbidden, new { code = "INVESTMENTS_LOCKED", message = LockedMessage });
+
+    // Enquanto a migração AddInvestmentDividends não estiver aplicada, a tabela não existe → 503 amigável.
+    private ObjectResult DividendsUnavailable()
+        => StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "DIVIDENDS_UNAVAILABLE", message = DividendsUnavailableMessage });
+
+    /// <summary>Dividendos do agregado (totais em EUR + lista).</summary>
+    [HttpGet("dividends")]
+    [ProducesResponseType(typeof(InvestmentDividendsDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<InvestmentDividendsDto>> GetDividends(CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        var summary = await _investmentService.GetDividendsAsync(householdId.Value, UserId.Value, cancellationToken);
+        return Ok(summary);
+    }
+
+    /// <summary>Adiciona um dividendo à mão. Devolve a lista/totais atualizados.</summary>
+    [HttpPost("dividends")]
+    [ProducesResponseType(typeof(InvestmentDividendsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<InvestmentDividendsDto>> AddDividend([FromBody] SaveDividendRequest request, CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
+        try
+        {
+            var summary = await _investmentService.AddDividendAsync(request, householdId.Value, UserId.Value, cancellationToken);
+            return summary == null ? NotFound(new { message = "Posição não encontrada." }) : Ok(summary);
+        }
+        catch (Exception ex) when (Finora.Infrastructure.Persistence.SchemaGuard.IsMissingSchema(ex))
+        {
+            return DividendsUnavailable();
+        }
+    }
+
+    /// <summary>Edita um dividendo. Devolve a lista/totais atualizados.</summary>
+    [HttpPut("dividends/{id:guid}")]
+    [ProducesResponseType(typeof(InvestmentDividendsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<InvestmentDividendsDto>> UpdateDividend(Guid id, [FromBody] SaveDividendRequest request, CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
+        try
+        {
+            var summary = await _investmentService.UpdateDividendAsync(id, request, householdId.Value, UserId.Value, cancellationToken);
+            return summary == null ? NotFound(new { message = "Dividendo não encontrado." }) : Ok(summary);
+        }
+        catch (Exception ex) when (Finora.Infrastructure.Persistence.SchemaGuard.IsMissingSchema(ex))
+        {
+            return DividendsUnavailable();
+        }
+    }
+
+    /// <summary>Elimina um dividendo. Devolve a lista/totais atualizados.</summary>
+    [HttpDelete("dividends/{id:guid}")]
+    [ProducesResponseType(typeof(InvestmentDividendsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<InvestmentDividendsDto>> DeleteDividend(Guid id, CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
+        try
+        {
+            var summary = await _investmentService.DeleteDividendAsync(id, householdId.Value, UserId.Value, cancellationToken);
+            return summary == null ? NotFound(new { message = "Dividendo não encontrado." }) : Ok(summary);
+        }
+        catch (Exception ex) when (Finora.Infrastructure.Persistence.SchemaGuard.IsMissingSchema(ex))
+        {
+            return DividendsUnavailable();
+        }
+    }
+
+    /* ── Definições (taxa de conversão da corretora) ── */
+
+    private const string SettingsUnavailableMessage = "As definições de investimentos ainda não estão disponíveis. Tente novamente mais tarde.";
+
+    /// <summary>Definições de investimentos do agregado. Com a migração por aplicar devolve a taxa 0.</summary>
+    [HttpGet("settings")]
+    [ProducesResponseType(typeof(InvestmentSettingsDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<InvestmentSettingsDto>> GetSettings(CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        return Ok(await _investmentService.GetSettingsAsync(householdId.Value, UserId.Value, cancellationToken));
+    }
+
+    /// <summary>Grava a taxa de conversão da corretora (0–5%).</summary>
+    [HttpPut("settings")]
+    [ProducesResponseType(typeof(InvestmentSettingsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<InvestmentSettingsDto>> SaveSettings([FromBody] SaveInvestmentSettingsRequest request, CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
+        if (request == null || request.BrokerFxFeePercent < 0m || request.BrokerFxFeePercent > 5m)
+            return BadRequest(new { message = "A taxa de conversão tem de estar entre 0% e 5%." });
+        try
+        {
+            var settings = await _investmentService.SaveSettingsAsync(request, householdId.Value, UserId.Value, cancellationToken);
+            return settings == null ? NotFound() : Ok(settings);
+        }
+        catch (Exception ex) when (Finora.Infrastructure.Persistence.SchemaGuard.IsMissingSchema(ex))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "SETTINGS_UNAVAILABLE", message = SettingsUnavailableMessage });
+        }
+    }
+
     /// <summary>Série de valor de uma posição (EUR) para o gráfico de evolução.</summary>
     [HttpGet("{id:guid}/history")]
     [ProducesResponseType(typeof(InvestmentHistoryDto), StatusCodes.Status200OK)]

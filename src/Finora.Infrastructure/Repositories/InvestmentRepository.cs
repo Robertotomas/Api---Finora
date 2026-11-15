@@ -95,6 +95,23 @@ public class InvestmentRepository : IInvestmentRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<InvestmentCashMovement>> GetCashMovementsByHouseholdIdAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        return await _context.InvestmentCashMovements
+            .AsNoTracking()
+            .Where(m => m.HouseholdId == householdId)
+            .OrderBy(m => m.Date)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task AddCashMovementsAsync(IEnumerable<InvestmentCashMovement> movements, CancellationToken cancellationToken = default)
+    {
+        var list = movements.ToList();
+        if (list.Count == 0) return;
+        _context.InvestmentCashMovements.AddRange(list);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
     public async Task AddDepositsAsync(IEnumerable<InvestmentDeposit> deposits, CancellationToken cancellationToken = default)
     {
         var list = deposits.ToList();
@@ -117,6 +134,77 @@ public class InvestmentRepository : IInvestmentRepository
     public async Task DeleteDepositAsync(InvestmentDeposit deposit, CancellationToken cancellationToken = default)
     {
         _context.InvestmentDeposits.Remove(deposit);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<InvestmentDividend>> GetDividendsByHouseholdIdAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        return await _context.InvestmentDividends
+            .AsNoTracking()
+            .Where(d => d.HouseholdId == householdId)
+            .OrderBy(d => d.Date)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<InvestmentDividend>> GetDividendsByHoldingIdAsync(Guid holdingId, CancellationToken cancellationToken = default)
+    {
+        return await _context.InvestmentDividends
+            .AsNoTracking()
+            .Where(d => d.HoldingId == holdingId)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task AddDividendsAsync(IEnumerable<InvestmentDividend> dividends, CancellationToken cancellationToken = default)
+    {
+        var list = dividends.ToList();
+        if (list.Count == 0) return;
+        _context.InvestmentDividends.AddRange(list);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<InvestmentDividend?> GetDividendByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        return await _context.InvestmentDividends.FirstOrDefaultAsync(d => d.Id == id, cancellationToken);
+    }
+
+    public async Task UpdateDividendAsync(InvestmentDividend dividend, CancellationToken cancellationToken = default)
+    {
+        _context.InvestmentDividends.Update(dividend);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task DeleteDividendAsync(InvestmentDividend dividend, CancellationToken cancellationToken = default)
+    {
+        _context.InvestmentDividends.Remove(dividend);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<decimal> GetBrokerFxFeePercentAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        return await _context.HouseholdSettings
+            .AsNoTracking()
+            .Where(s => s.HouseholdId == householdId)
+            .Select(s => s.BrokerFxFeePercent)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task SetBrokerFxFeePercentAsync(Guid householdId, decimal percent, CancellationToken cancellationToken = default)
+    {
+        var settings = await _context.HouseholdSettings.FirstOrDefaultAsync(s => s.HouseholdId == householdId, cancellationToken);
+        if (settings == null)
+        {
+            _context.HouseholdSettings.Add(new HouseholdSettings
+            {
+                HouseholdId = householdId,
+                BrokerFxFeePercent = percent,
+                CreatedAt = DateTime.UtcNow,
+            });
+        }
+        else
+        {
+            settings.BrokerFxFeePercent = percent;
+            settings.UpdatedAt = DateTime.UtcNow;
+        }
         await _context.SaveChangesAsync(cancellationToken);
     }
 }

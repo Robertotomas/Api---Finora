@@ -30,5 +30,27 @@ public record InvestmentHoldingDto
     public decimal? ReturnEur { get; init; }
     public decimal? ReturnPct { get; init; }
 
+    /// <summary>Fecho da sessão anterior (moeda do instrumento). Null se desconhecido.</summary>
+    public decimal? PreviousClose { get; init; }
+
+    /// <summary>Variação de hoje (EUR) da quantidade detida = qtd × (preço − fecho anterior) × câmbio. Null se desconhecida.</summary>
+    public decimal? DayChangeEur { get; init; }
+    public decimal? DayChangePct { get; init; }
+
+    /// <summary>Ganho realizado (EUR) nas vendas, pelo custo médio ponderado à data de cada venda.</summary>
+    public decimal RealizedGainEur { get; init; }
+
+    /// <summary>Custo (EUR) das unidades vendidas — base para a % realizada.</summary>
+    public decimal RealizedCostEur { get; init; }
+
+    /// <summary>Dividendos líquidos recebidos (EUR).</summary>
+    public decimal DividendsEur { get; init; }
+
+    /// <summary>Retorno total (EUR) = não realizado + realizado + dividendos. Null se a posição está aberta sem cotação.</summary>
+    public decimal? TotalReturnEur { get; init; }
+
+    /// <summary>Retorno total em % do total gasto em compras.</summary>
+    public decimal? TotalReturnPct { get; init; }
+
     public IReadOnlyList<InvestmentTransactionDto> Transactions { get; init; } = Array.Empty<InvestmentTransactionDto>();
 }

@@ -57,7 +57,8 @@ public class MarketDataRefreshService : IMarketDataRefreshService
             ProviderSymbol = q.ProviderSymbol,
             Price = q.Price,
             Currency = q.Currency,
-            AsOf = q.AsOf
+            AsOf = q.AsOf,
+            PreviousClose = q.PreviousClose
         }), cancellationToken);
 
         return quotes.Count;
