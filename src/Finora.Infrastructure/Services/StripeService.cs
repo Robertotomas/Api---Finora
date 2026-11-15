@@ -48,6 +48,16 @@ public class StripeService : IStripeService
         var priceId = await ResolvePriceIdAsync(plan, interval, cancellationToken);
         var appBase = _appOptions.PublicBaseUrl.TrimEnd('/');
 
+        // Já paga (ex.: Pro → Couple, ou mensal → anual)? Muda o preço da subscrição EXISTENTE em vez de
+        // abrir um Checkout novo — senão o Stripe criava uma 2.ª subscrição e a 1.ª continuava a cobrar.
+        var existing = await FindLiveSubscriptionAsync(customerId, cancellationToken);
+        if (existing != null)
+        {
+            await ChangeSubscriptionPriceAsync(existing, priceId, householdId, cancellationToken);
+            // Mesmo regresso do Checkout: a página faz sync e mostra o aviso de sucesso.
+            return $"{appBase}/subscription?checkout=success";
+        }
+
         var options = new Stripe.Checkout.SessionCreateOptions
         {
             Mode = "subscription",
@@ -139,6 +149,48 @@ public class StripeService : IStripeService
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
+
+    /// <summary>Subscrição do cliente que ainda está a cobrar (ativa, em trial ou com pagamento em atraso).</summary>
+    private static async Task<StripeSubscription?> FindLiveSubscriptionAsync(string customerId, CancellationToken cancellationToken)
+    {
+        // Sem filtro de estado o Stripe devolve todas exceto as canceladas.
+        var subs = await new Stripe.SubscriptionService().ListAsync(new SubscriptionListOptions
+        {
+            Customer = customerId,
+            Limit = 10,
+            Expand = new List<string> { "data.items.data.price" }
+        }, null, cancellationToken);
+
+        return subs.Data
+            .Where(s => s.Status is "active" or "trialing" or "past_due")
+            .OrderByDescending(s => s.Created)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Troca o preço (plano/intervalo) de uma subscrição existente. A diferença é faturada logo
+    /// (<c>always_invoice</c>: subir cobra o proporcional, descer gera crédito) e, com
+    /// <c>pending_if_incomplete</c>, a mudança só fica aplicada se esse pagamento passar.
+    /// O plano local é atualizado pelo webhook <c>customer.subscription.updated</c> (e pelo sync no regresso).
+    /// </summary>
+    private async Task ChangeSubscriptionPriceAsync(StripeSubscription sub, string priceId, Guid householdId, CancellationToken cancellationToken)
+    {
+        var item = sub.Items?.Data?.FirstOrDefault();
+        if (item == null)
+            throw new InvalidOperationException($"Subscrição {sub.Id} sem itens.");
+        if (item.Price?.Id == priceId)
+            return; // já está neste plano/intervalo
+
+        await new Stripe.SubscriptionService().UpdateAsync(sub.Id, new SubscriptionUpdateOptions
+        {
+            Items = new List<SubscriptionItemOptions> { new() { Id = item.Id, Price = priceId } },
+            ProrationBehavior = "always_invoice",
+            PaymentBehavior = "pending_if_incomplete",
+            Metadata = new Dictionary<string, string> { ["householdId"] = householdId.ToString() }
+        }, null, cancellationToken);
+
+        _logger.LogInformation("Stripe subscription {SubId} changed to price {PriceId} (household {HouseholdId})", sub.Id, priceId, householdId);
+    }
 
     private async Task ApplySubscriptionStateAsync(StripeSubscription sub, bool isDeleted, CancellationToken cancellationToken)
     {

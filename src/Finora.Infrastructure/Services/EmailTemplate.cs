@@ -5,7 +5,7 @@ namespace Finora.Infrastructure.Services;
 /// <summary>
 /// Template HTML partilhado dos emails transacionais (identidade FinoraFlow).
 /// Markup compatível com clientes de email: tabelas + estilos inline, largura 600px,
-/// verde da marca (#166534). Os textos dinâmicos devem vir já escapados pelos callers
+/// verde da marca (#075E46). Os textos dinâmicos devem vir já escapados pelos callers
 /// (as helpers <see cref="Button"/>/<see cref="CodeBox"/> escapam os seus argumentos).
 /// </summary>
 internal static class EmailTemplate
@@ -73,7 +73,7 @@ internal static class EmailTemplate
         return $"""
             <table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 4px 0;">
               <tr>
-                <td align="center" bgcolor="#166534" style="border-radius:10px;">
+                <td align="center" bgcolor="#075E46" style="border-radius:10px;">
                   <a href="{safeUrl}" target="_blank" style="display:inline-block;padding:13px 30px;font-family:{FontStack};font-size:15px;font-weight:700;line-height:1;color:#ffffff;text-decoration:none;border-radius:10px;">{safeLabel}</a>
                 </td>
               </tr>
@@ -86,7 +86,7 @@ internal static class EmailTemplate
     {
         var safe = WebUtility.HtmlEncode(code);
         return $"""
-            <div style="margin:8px 0 4px 0;font-family:{FontStack};font-size:32px;font-weight:800;letter-spacing:10px;text-align:center;color:#166534;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:18px 12px;">{safe}</div>
+            <div style="margin:8px 0 4px 0;font-family:{FontStack};font-size:32px;font-weight:800;letter-spacing:10px;text-align:center;color:#075E46;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:18px 12px;">{safe}</div>
             """;
     }
 }

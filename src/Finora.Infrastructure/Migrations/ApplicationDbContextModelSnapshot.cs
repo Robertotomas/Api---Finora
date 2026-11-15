@@ -274,6 +274,28 @@ namespace Finora.Infrastructure.Migrations
                     b.ToTable("Households");
                 });
 
+            modelBuilder.Entity("Finora.Domain.Entities.HouseholdSettings", b =>
+                {
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("BrokerFxFeePercent")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(7, 4)
+                        .HasColumnType("numeric(7,4)")
+                        .HasDefaultValue(0m);
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("HouseholdId");
+
+                    b.ToTable("HouseholdSettings");
+                });
+
             modelBuilder.Entity("Finora.Domain.Entities.InstrumentQuote", b =>
                 {
                     b.Property<Guid>("Id")
@@ -290,6 +312,10 @@ namespace Finora.Infrastructure.Migrations
                         .IsRequired()
                         .HasMaxLength(8)
                         .HasColumnType("character varying(8)");
+
+                    b.Property<decimal?>("PreviousClose")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
 
                     b.Property<decimal>("Price")
                         .HasPrecision(18, 6)
@@ -309,6 +335,55 @@ namespace Finora.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("InstrumentQuotes");
+                });
+
+            modelBuilder.Entity("Finora.Domain.Entities.InvestmentCashMovement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<DateTime>("Date")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("ExternalId")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExternalId");
+
+                    b.HasIndex("HouseholdId");
+
+                    b.ToTable("InvestmentCashMovements");
                 });
 
             modelBuilder.Entity("Finora.Domain.Entities.InvestmentDeposit", b =>
@@ -352,6 +427,68 @@ namespace Finora.Infrastructure.Migrations
                     b.HasIndex("HouseholdId");
 
                     b.ToTable("InvestmentDeposits");
+                });
+
+            modelBuilder.Entity("Finora.Domain.Entities.InvestmentDividend", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("AmountGross")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<decimal>("AmountNet")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<DateTime>("Date")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ExternalId")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<decimal>("FxRateToEur")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("numeric(18,8)");
+
+                    b.Property<Guid?>("HoldingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("WithholdingTax")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExternalId");
+
+                    b.HasIndex("HoldingId");
+
+                    b.HasIndex("HouseholdId");
+
+                    b.ToTable("InvestmentDividends");
                 });
 
             modelBuilder.Entity("Finora.Domain.Entities.InvestmentHolding", b =>
@@ -1041,6 +1178,28 @@ namespace Finora.Infrastructure.Migrations
                     b.Navigation("PrimaryAccount");
                 });
 
+            modelBuilder.Entity("Finora.Domain.Entities.HouseholdSettings", b =>
+                {
+                    b.HasOne("Finora.Domain.Entities.Household", "Household")
+                        .WithOne()
+                        .HasForeignKey("Finora.Domain.Entities.HouseholdSettings", "HouseholdId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Household");
+                });
+
+            modelBuilder.Entity("Finora.Domain.Entities.InvestmentCashMovement", b =>
+                {
+                    b.HasOne("Finora.Domain.Entities.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Household");
+                });
+
             modelBuilder.Entity("Finora.Domain.Entities.InvestmentDeposit", b =>
                 {
                     b.HasOne("Finora.Domain.Entities.Household", "Household")
@@ -1048,6 +1207,24 @@ namespace Finora.Infrastructure.Migrations
                         .HasForeignKey("HouseholdId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Household");
+                });
+
+            modelBuilder.Entity("Finora.Domain.Entities.InvestmentDividend", b =>
+                {
+                    b.HasOne("Finora.Domain.Entities.InvestmentHolding", "Holding")
+                        .WithMany()
+                        .HasForeignKey("HoldingId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Finora.Domain.Entities.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Holding");
 
                     b.Navigation("Household");
                 });

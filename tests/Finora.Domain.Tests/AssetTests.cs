@@ -55,4 +55,42 @@ public class AssetTests
 
         Assert.Equal(300m, asset.CurrentValue);
     }
+
+    // ValueOn: valor à data (relatório mensal / gráfico do Património) = avaliação mais recente com data <= dia; 0 antes.
+    private static DateTime Utc(int y, int m, int d) => new(y, m, d, 0, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void ValueOn_IsZeroBeforeAcquisition()
+    {
+        var asset = Make(100m, Utc(2026, 3, 10), (Utc(2026, 3, 10), 100m));
+        Assert.Equal(0m, asset.ValueOn(new DateOnly(2026, 3, 9)));
+        Assert.Equal(100m, asset.ValueOn(new DateOnly(2026, 3, 10)));
+    }
+
+    [Fact]
+    public void ValueOn_UsesLatestValuationOnOrBeforeDay_IgnoringLaterOnes()
+    {
+        var asset = Make(100m, Utc(2026, 1, 5),
+            (Utc(2026, 9, 15), 180m), // inserida fora de ordem
+            (Utc(2026, 1, 5), 100m),
+            (Utc(2026, 6, 1), 150m));
+        Assert.Equal(100m, asset.ValueOn(new DateOnly(2026, 5, 31)));
+        Assert.Equal(150m, asset.ValueOn(new DateOnly(2026, 8, 31)));
+        Assert.Equal(180m, asset.ValueOn(new DateOnly(2026, 9, 30)));
+    }
+
+    [Fact]
+    public void ValueOn_IsZeroWithoutValuations()
+    {
+        var asset = Make(100m, Utc(2026, 1, 5));
+        Assert.Equal(0m, asset.ValueOn(new DateOnly(2026, 12, 31)));
+    }
+
+    [Fact]
+    public void GetBaseValuation_IsTheEarliest()
+    {
+        var asset = Make(100m, Utc(2026, 1, 5), (Utc(2026, 6, 1), 150m), (Utc(2026, 1, 5), 100m));
+        Assert.Equal(100m, asset.GetBaseValuation()!.Value);
+        Assert.Null(Make(1m, Utc(2026, 1, 1)).GetBaseValuation());
+    }
 }

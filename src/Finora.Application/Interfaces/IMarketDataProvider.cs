@@ -17,7 +17,8 @@ public record MarketQuote(
     string ProviderSymbol,
     decimal Price,
     string Currency,
-    DateTime AsOf);
+    DateTime AsOf,
+    decimal? PreviousClose = null);
 
 /// <summary>Preço de fecho diário (histórico), na moeda do instrumento.</summary>
 public record PricePoint(DateOnly Date, decimal Close);

@@ -3,6 +3,7 @@ using Finora.Application.DTOs.Investment;
 using Finora.Application.Interfaces;
 using Finora.Domain.Entities;
 using Finora.Domain.Enums;
+using Finora.Infrastructure.Persistence;
 using Finora.Infrastructure.Services.MarketData;
 
 namespace Finora.Infrastructure.Services;
@@ -46,7 +47,9 @@ public class InvestmentService : IInvestmentService
         var quotes = await GetQuoteMapAsync(holdings.Select(h => h.ProviderSymbol), cancellationToken);
         var rates = await _fxRateService.GetRatesToEurAsync(cancellationToken);
         var splits = await GetSplitsMapAsync(holdings.Select(h => h.ProviderSymbol), cancellationToken);
-        return holdings.Select(h => ToDto(h, quotes.GetValueOrDefault(h.ProviderSymbol), rates, splits.GetValueOrDefault(h.ProviderSymbol) ?? NoSplits)).ToList();
+        var dividends = DividendsByHolding(await SafeGetDividendsAsync(householdId, cancellationToken));
+        var fxFee = await SafeGetBrokerFxFeeAsync(householdId, cancellationToken);
+        return holdings.Select(h => ToDto(h, quotes.GetValueOrDefault(h.ProviderSymbol), rates, splits.GetValueOrDefault(h.ProviderSymbol) ?? NoSplits, fxFee, dividends.GetValueOrDefault(h.Id))).ToList();
     }
 
     public async Task<InvestmentHoldingDto?> GetByIdAsync(Guid id, Guid userId, CancellationToken cancellationToken = default)
@@ -253,10 +256,13 @@ public class InvestmentService : IInvestmentService
     /// <summary>Estado pré-calculado de uma posição para amostrar o valor a qualquer data.</summary>
     private sealed class HoldingSeries
     {
+        public InvestmentHolding Holding = null!;
         public List<(DateOnly Date, decimal Qty, decimal InvestedEur)> Steps = new();
         public IReadOnlyList<PricePoint> Prices = Array.Empty<PricePoint>();
         public List<(DateOnly Date, decimal Rate)> Fx = new();
         public decimal FxFallback = 1m;
+        /// <summary>Fator da taxa de câmbio da corretora sobre o valor (1 em EUR) — ver PositionMath.SellFxFeeFactor.</summary>
+        public decimal FxFeeFactor = 1m;
         public decimal CurrentInvestedEur;
         public decimal? CurrentValueEur;
     }
@@ -276,8 +282,43 @@ public class InvestmentService : IInvestmentService
         if (to > today) to = today;
         if (to < from) to = from;
 
+        var prepared = await PrepareSeriesAsync(withTx, from, to, cancellationToken);
+
+        var totalDays = to.DayNumber - from.DayNumber;
+        var step = Math.Max(1, (int)Math.Ceiling((totalDays + 1) / 370.0));
+
+        var points = new List<InvestmentHistoryPointDto>();
+        for (var dn = from.DayNumber; dn <= to.DayNumber; dn += step)
+            points.Add(AggregateAt(prepared, DateOnly.FromDayNumber(dn)));
+
+        if (points.Count == 0 || points[^1].Date != to.ToString("yyyy-MM-dd"))
+            points.Add(AggregateAt(prepared, to));
+
+        // Âncora: o último ponto reflete exatamente o valor/custo atuais (consistência com o hero e a tabela).
+        decimal anchorValue = 0m, anchorCost = 0m;
+        foreach (var s in prepared)
+        {
+            anchorCost += s.CurrentInvestedEur;
+            anchorValue += s.CurrentValueEur ?? s.CurrentInvestedEur;
+        }
+        points[^1].Value = anchorValue;
+        points[^1].Cost = anchorCost;
+
+        result.Points = points;
+        return result;
+    }
+
+    /// <summary>
+    /// Pré-calcula as séries (quantidade/custo por transação, fechos, câmbio, splits) de cada posição no intervalo.
+    /// Histórico por SÍMBOLO e câmbio por MOEDA buscados uma só vez cada, em paralelo (cache do provider).
+    /// Partilhado pelo gráfico de evolução e pelo relatório mensal.
+    /// </summary>
+    private async Task<List<HoldingSeries>> PrepareSeriesAsync(IReadOnlyList<InvestmentHolding> withTx, DateOnly from, DateOnly to, CancellationToken cancellationToken)
+    {
         var rates = await _fxRateService.GetRatesToEurAsync(cancellationToken);
         var quotes = await GetQuoteMapAsync(withTx.Select(h => h.ProviderSymbol), cancellationToken);
+        // Todas as posições são do mesmo agregado → uma só leitura da taxa de conversão da corretora.
+        var fxFee = await SafeGetBrokerFxFeeAsync(withTx[0].HouseholdId, cancellationToken);
 
         // Buscar histórico (por SÍMBOLO) e séries de câmbio (por MOEDA) uma só vez cada, em paralelo —
         // evita N+1 quando várias posições partilham símbolo/moeda (ex.: várias em USD).
@@ -310,36 +351,86 @@ public class InvestmentService : IInvestmentService
             var prices = priceTasks.TryGetValue(h.ProviderSymbol, out var pt) ? pt.Result : (IReadOnlyList<PricePoint>)Array.Empty<PricePoint>();
             IReadOnlyDictionary<DateOnly, decimal> fxMap = fxTasks.TryGetValue(h.Currency, out var ft) ? ft.Result : emptyFx;
             var splits = splitTasks.TryGetValue(h.ProviderSymbol, out var stk) ? stk.Result : NoSplits;
-            prepared.Add(BuildHoldingSeries(h, prices, fxMap, rates, quotes.GetValueOrDefault(h.ProviderSymbol), splits));
+            prepared.Add(BuildHoldingSeries(h, prices, fxMap, rates, quotes.GetValueOrDefault(h.ProviderSymbol), splits, fxFee));
         }
-
-        var totalDays = to.DayNumber - from.DayNumber;
-        var step = Math.Max(1, (int)Math.Ceiling((totalDays + 1) / 370.0));
-
-        var points = new List<InvestmentHistoryPointDto>();
-        for (var dn = from.DayNumber; dn <= to.DayNumber; dn += step)
-            points.Add(AggregateAt(prepared, DateOnly.FromDayNumber(dn)));
-
-        if (points.Count == 0 || points[^1].Date != to.ToString("yyyy-MM-dd"))
-            points.Add(AggregateAt(prepared, to));
-
-        // Âncora: o último ponto reflete exatamente o valor/custo atuais (consistência com o hero e a tabela).
-        decimal anchorValue = 0m, anchorCost = 0m;
-        foreach (var s in prepared)
-        {
-            anchorCost += s.CurrentInvestedEur;
-            anchorValue += s.CurrentValueEur ?? s.CurrentInvestedEur;
-        }
-        points[^1].Value = anchorValue;
-        points[^1].Cost = anchorCost;
-
-        result.Points = points;
-        return result;
+        return prepared;
     }
 
-    private static HoldingSeries BuildHoldingSeries(InvestmentHolding h, IReadOnlyList<PricePoint> prices, IReadOnlyDictionary<DateOnly, decimal> fxMap, IReadOnlyDictionary<string, decimal> rates, InstrumentQuote? quote, IReadOnlyList<StockSplit> splits)
+    public async Task<InvestmentPeriodDto?> GetPeriodAsync(Guid householdId, DateOnly start, DateOnly end, CancellationToken cancellationToken = default)
     {
-        var s = new HoldingSeries { Prices = prices };
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (end > today) end = today;
+        if (start > end) start = end;
+
+        var holdings = await _investmentRepository.GetByHouseholdIdAsync(householdId, cancellationToken);
+        var deposits = await _investmentRepository.GetDepositsByHouseholdIdAsync(householdId, cancellationToken);
+        var withTx = holdings
+            .Where(h => h.Transactions.Any(t => DateOnly.FromDateTime(t.Date) <= end))
+            .ToList();
+        if (withTx.Count == 0 && !deposits.Any(d => DateOnly.FromDateTime(d.Date) <= end))
+            return null;
+
+        // Margem antes do início: se o fim do mês anterior calhar num fim de semana/feriado, há um fecho anterior.
+        var prepared = withTx.Count > 0
+            ? await PrepareSeriesAsync(withTx, start.AddDays(-10), end, cancellationToken)
+            : new List<HoldingSeries>();
+
+        var allTx = withTx.SelectMany(h => h.Transactions).ToList();
+        var periodDividends = await SafeGetDividendsAsync(householdId, cancellationToken);
+        var periodCashMoves = await SafeGetCashMovementsAsync(householdId, cancellationToken);
+        // Dinheiro por investir à data — mesma regra do gráfico do Património (DashboardController.GetDailyBalance).
+        decimal CashOn(DateOnly day)
+        {
+            var deps = deposits.Where(d => DateOnly.FromDateTime(d.Date) <= day).ToList();
+            if (deps.Count == 0) return 0m;
+            return BrokerCashMath.UninvestedCashEur(true, deps.Sum(d => d.Amount), allTx.Where(t => DateOnly.FromDateTime(t.Date) <= day),
+                periodDividends.Where(v => DateOnly.FromDateTime(v.Date) <= day).Sum(v => v.NetEur),
+                periodCashMoves.Where(m => DateOnly.FromDateTime(m.Date) <= day).Sum(m => m.Amount));
+        }
+
+        var s0 = AggregateAt(prepared, start);
+        var s1 = AggregateAt(prepared, end);
+        var dto = new InvestmentPeriodDto
+        {
+            StartValueEur = s0.Value,
+            StartCostEur = s0.Cost,
+            StartCashEur = CashOn(start),
+            EndValueEur = s1.Value,
+            EndCostEur = s1.Cost,
+            EndCashEur = CashOn(end),
+            NetDepositsEur = deposits
+                .Where(d => DateOnly.FromDateTime(d.Date) > start && DateOnly.FromDateTime(d.Date) <= end)
+                .Sum(d => d.Amount),
+        };
+
+        foreach (var s in prepared)
+        {
+            var one = new[] { s };
+            var a = AggregateAt(one, start);
+            var b = AggregateAt(one, end);
+            var tradedInPeriod = s.Holding.Transactions.Any(t =>
+            {
+                var d = DateOnly.FromDateTime(t.Date);
+                return d > start && d <= end;
+            });
+            dto.Holdings.Add(new InvestmentPeriodHoldingDto
+            {
+                HoldingId = s.Holding.Id,
+                Name = s.Holding.Name,
+                Symbol = s.Holding.Symbol,
+                StartValueEur = a.Value,
+                StartCostEur = a.Cost,
+                EndValueEur = b.Value,
+                EndCostEur = b.Cost,
+                HeldInPeriod = a.Cost > 0m || b.Cost > 0m || tradedInPeriod,
+            });
+        }
+        return dto;
+    }
+
+    private static HoldingSeries BuildHoldingSeries(InvestmentHolding h, IReadOnlyList<PricePoint> prices, IReadOnlyDictionary<DateOnly, decimal> fxMap, IReadOnlyDictionary<string, decimal> rates, InstrumentQuote? quote, IReadOnlyList<StockSplit> splits, decimal householdFxFeePercent)
+    {
+        var s = new HoldingSeries { Prices = prices, Holding = h };
 
         // Passos de quantidade/custo acumulados, por transação (ordenadas por data). As quantidades são
         // ajustadas a splits (escala atual) porque os preços do Yahoo já vêm ajustados. Sem splits → fator 1.
@@ -370,11 +461,12 @@ public class InvestmentService : IInvestmentService
             ? 1m
             : (rates.TryGetValue(h.Currency, out var r) ? r : 1m);
 
+        s.FxFeeFactor = PositionMath.SellFxFeeFactor(h.Transactions, h.Currency, householdFxFeePercent);
         s.CurrentInvestedEur = qty * avgCostEur; // = quantidade líquida (ajustada) × custo médio (EUR)
         if (quote != null)
         {
             var quoteRate = rates.TryGetValue(quote.Currency, out var qr) ? qr : 1m;
-            s.CurrentValueEur = netAdjQty * quote.Price * quoteRate;
+            s.CurrentValueEur = netAdjQty * quote.Price * quoteRate * s.FxFeeFactor;
         }
         return s;
     }
@@ -399,7 +491,7 @@ public class InvestmentService : IInvestmentService
             if (price == null) { value += investedEur; continue; } // sem preço → mostra o custo
 
             var fx = FxAsOf(s.Fx, d, s.FxFallback);
-            value += qty * price.Value * fx;
+            value += qty * price.Value * fx * s.FxFeeFactor; // valor líquido da taxa de câmbio da corretora
         }
         return new InvestmentHistoryPointDto { Date = d.ToString("yyyy-MM-dd"), Value = value, Cost = cost };
     }
@@ -429,6 +521,50 @@ public class InvestmentService : IInvestmentService
         return last ?? fx[0].Rate;
     }
 
+    /// <summary>
+    /// Infere a taxa de conversão da corretora (dry-run da importação): para cada operação não-EUR compara o
+    /// montante em € do extrato com o câmbio de referência do BCE da data (uma série por moeda, em cache).
+    /// Best-effort: qualquer falha → null (a pré-visualização não depende disto).
+    /// </summary>
+    private async Task<FxFeeEstimateDto?> EstimateFxFeeAsync(List<BrokerFxSampleDto> samples, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var valid = samples
+                .Where(x => !string.IsNullOrWhiteSpace(x.Currency)
+                    && !string.Equals(x.Currency, "EUR", StringComparison.OrdinalIgnoreCase)
+                    && x.Quantity > 0m && x.UnitPrice > 0m && x.AmountEur > 0m)
+                .Select(x => (Sample: x, Date: DateOnly.FromDateTime(ParseDateOnly(x.Date)), Ccy: x.Currency.Trim().ToUpperInvariant()))
+                .OrderByDescending(x => x.Date)
+                .Take(500) // limita o trabalho em extratos muito longos (as mais recentes chegam)
+                .ToList();
+            if (valid.Count < FxFeeEstimator.MinSamples) return null;
+
+            var percents = new List<decimal>();
+            foreach (var group in valid.GroupBy(x => x.Ccy))
+            {
+                var from = group.Min(x => x.Date);
+                var to = group.Max(x => x.Date);
+                var series = await _fxRateService.GetRateSeriesToEurAsync(group.Key, from.AddDays(-7), to, cancellationToken);
+                var fx = series.OrderBy(kv => kv.Key).Select(kv => (Date: kv.Key, Rate: kv.Value)).ToList();
+                if (fx.Count == 0) continue; // sem câmbio de referência não se infere nada
+                foreach (var (sample, date, _) in group)
+                {
+                    var rate = FxAsOf(fx, date, 0m);
+                    var pct = FxFeeEstimator.ImpliedFeePercent(sample.Operation, sample.Quantity, sample.UnitPrice, sample.AmountEur, rate);
+                    if (pct.HasValue) percents.Add(pct.Value);
+                }
+            }
+
+            var agg = FxFeeEstimator.Aggregate(percents);
+            return agg is { } a ? new FxFeeEstimateDto { Percent = a.Percent, Source = "inferred", SampleSize = a.SampleSize } : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<InvestmentImportResultDto> ImportTradesAsync(BrokerImportRequest request, Guid householdId, Guid userId, bool dryRun, CancellationToken cancellationToken = default)
     {
         var result = new InvestmentImportResultDto { DryRun = dryRun, HasUnparsedRows = request.HasUnparsedRows };
@@ -439,12 +575,17 @@ public class InvestmentService : IInvestmentService
         }
 
         var items = request.Items ?? new List<BrokerTradeDto>();
-        if (items.Count == 0)
+        // Um extrato só com depósitos/dividendos (ex.: extrato de conta da DEGIRO) também é válido.
+        if (items.Count == 0 && (request.Deposits?.Count ?? 0) == 0 && (request.Dividends?.Count ?? 0) == 0
+            && (request.CashMovements?.Count ?? 0) == 0)
         {
             result.Error = "Não foram encontradas transações para importar.";
             return result;
         }
         result.Detected = items.Count;
+
+        if (dryRun && request.FxSamples is { Count: > 0 })
+            result.FxFeeEstimate = await EstimateFxFeeAsync(request.FxSamples, cancellationToken);
 
         // IDs já existentes neste agregado (para ignorar duplicados em reimportações).
         var existingHoldings = await _investmentRepository.GetByHouseholdIdAsync(householdId, cancellationToken);
@@ -547,7 +688,61 @@ public class InvestmentService : IInvestmentService
                 await _investmentRepository.AddDepositsAsync(toAdd, cancellationToken);
         }
 
+        // Dividendos (depois das transações, para já existirem as posições a que se associam).
+        var dividends = request.Dividends ?? new List<BrokerDividendDto>();
+        if (dividends.Count > 0)
+            await ImportDividendsAsync(dividends, householdId, dryRun, result, cancellationToken);
+
+        // Outros movimentos de caixa (juros, taxas, spinoffs) — só para os Fundos livres. Best-effort:
+        // tabela em falta (migração por aplicar) não falha a importação.
+        var cashMovements = request.CashMovements ?? new List<BrokerCashMovementDto>();
+        if (cashMovements.Count > 0)
+            await ImportCashMovementsAsync(cashMovements, householdId, dryRun, result, cancellationToken);
+
         return result;
+    }
+
+    private async Task ImportCashMovementsAsync(List<BrokerCashMovementDto> movements, Guid householdId, bool dryRun,
+        InvestmentImportResultDto result, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var existing = new HashSet<string>(
+                (await _investmentRepository.GetCashMovementsByHouseholdIdAsync(householdId, cancellationToken))
+                    .Select(m => m.ExternalId).Where(id => !string.IsNullOrEmpty(id))!,
+                StringComparer.Ordinal);
+
+            var toAdd = new List<InvestmentCashMovement>();
+            foreach (var m in movements)
+            {
+                if (m.Amount == 0m) continue;
+                var extId = m.ExternalId?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(extId) && !existing.Add(extId)) continue; // duplicado
+                result.CashMovementsImported++;
+                if (dryRun) continue;
+                var kind = (m.Kind ?? "other").Trim().ToLowerInvariant();
+                if (kind is not ("interest" or "fee" or "spinoff" or "other")) kind = "other";
+                var description = m.Description?.Trim();
+                toAdd.Add(new InvestmentCashMovement
+                {
+                    Id = Guid.NewGuid(),
+                    HouseholdId = householdId,
+                    Date = ParseDateOnly(m.Date),
+                    Amount = m.Amount,
+                    Currency = string.IsNullOrWhiteSpace(m.Currency) ? "EUR" : m.Currency.ToUpperInvariant(),
+                    Kind = kind,
+                    Description = string.IsNullOrEmpty(description) ? null : description[..Math.Min(200, description.Length)],
+                    ExternalId = string.IsNullOrEmpty(extId) ? null : extId,
+                    CreatedAt = DateTime.UtcNow,
+                });
+            }
+            if (!dryRun && toAdd.Count > 0)
+                await _investmentRepository.AddCashMovementsAsync(toAdd, cancellationToken);
+        }
+        catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex))
+        {
+            result.CashMovementsImported = 0;
+        }
     }
 
     public async Task<InvestmentDepositsDto> GetDepositsSummaryAsync(Guid householdId, Guid userId, CancellationToken cancellationToken = default)
@@ -569,6 +764,10 @@ public class InvestmentService : IInvestmentService
         }
         dto.TotalEur = total;
         dto.Count = deposits.Count;
+        var holdings = await _investmentRepository.GetByHouseholdIdAsync(householdId, cancellationToken);
+        var netDividends = (await SafeGetDividendsAsync(householdId, cancellationToken)).Sum(v => v.NetEur);
+        var otherCash = (await SafeGetCashMovementsAsync(householdId, cancellationToken)).Sum(m => m.Amount);
+        dto.UninvestedCashEur = BrokerCashMath.UninvestedCashEur(true, total, holdings.SelectMany(h => h.Transactions), netDividends, otherCash);
         dto.Items = deposits
             .OrderByDescending(d => d.Date).ThenByDescending(d => d.CreatedAt)
             .Select(d => new InvestmentDepositItemDto
@@ -671,6 +870,162 @@ public class InvestmentService : IInvestmentService
         return await GetDepositsSummaryAsync(householdId, userId, cancellationToken);
     }
 
+    /* ── Dividendos ── */
+
+    public async Task<InvestmentDividendsDto> GetDividendsAsync(Guid householdId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        var dto = new InvestmentDividendsDto();
+        if (!await UserBelongsToHouseholdAsync(userId, householdId, cancellationToken)) return dto;
+
+        var dividends = await SafeGetDividendsAsync(householdId, cancellationToken);
+        foreach (var d in dividends.OrderByDescending(d => d.Date).ThenByDescending(d => d.CreatedAt))
+        {
+            var item = new InvestmentDividendItemDto
+            {
+                Id = d.Id,
+                HoldingId = d.HoldingId,
+                Symbol = d.Symbol,
+                Date = d.Date,
+                AmountGross = d.AmountGross,
+                WithholdingTax = d.WithholdingTax,
+                AmountNet = d.AmountNet,
+                Currency = d.Currency,
+                FxRateToEur = d.FxRateToEur,
+                GrossEur = d.AmountGross * d.FxRateToEur,
+                TaxEur = d.WithholdingTax * d.FxRateToEur,
+                NetEur = d.NetEur,
+                Source = string.IsNullOrEmpty(d.ExternalId) ? "manual" : "import",
+            };
+            dto.TotalGrossEur += item.GrossEur;
+            dto.TotalTaxEur += item.TaxEur;
+            dto.TotalNetEur += item.NetEur;
+            dto.Items.Add(item);
+        }
+        dto.Count = dto.Items.Count;
+        return dto;
+    }
+
+    public async Task<InvestmentDividendsDto?> AddDividendAsync(SaveDividendRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await UserBelongsToHouseholdAsync(userId, householdId, cancellationToken)) return null;
+        var holding = await _investmentRepository.GetByIdAsync(request.HoldingId, cancellationToken);
+        if (holding == null || holding.HouseholdId != householdId) return null;
+
+        var dividend = new InvestmentDividend
+        {
+            Id = Guid.NewGuid(),
+            HouseholdId = householdId,
+            ExternalId = null,
+            CreatedAt = DateTime.UtcNow,
+        };
+        await ApplyDividendRequestAsync(dividend, request, holding, cancellationToken);
+        await _investmentRepository.AddDividendsAsync(new[] { dividend }, cancellationToken);
+        return await GetDividendsAsync(householdId, userId, cancellationToken);
+    }
+
+    public async Task<InvestmentDividendsDto?> UpdateDividendAsync(Guid dividendId, SaveDividendRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await UserBelongsToHouseholdAsync(userId, householdId, cancellationToken)) return null;
+        var dividend = await _investmentRepository.GetDividendByIdAsync(dividendId, cancellationToken);
+        if (dividend == null || dividend.HouseholdId != householdId) return null;
+        var holding = await _investmentRepository.GetByIdAsync(request.HoldingId, cancellationToken);
+        if (holding == null || holding.HouseholdId != householdId) return null;
+
+        await ApplyDividendRequestAsync(dividend, request, holding, cancellationToken);
+        dividend.UpdatedAt = DateTime.UtcNow;
+        await _investmentRepository.UpdateDividendAsync(dividend, cancellationToken);
+        return await GetDividendsAsync(householdId, userId, cancellationToken);
+    }
+
+    public async Task<InvestmentDividendsDto?> DeleteDividendAsync(Guid dividendId, Guid householdId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await UserBelongsToHouseholdAsync(userId, householdId, cancellationToken)) return null;
+        var dividend = await _investmentRepository.GetDividendByIdAsync(dividendId, cancellationToken);
+        if (dividend == null || dividend.HouseholdId != householdId) return null;
+        await _investmentRepository.DeleteDividendAsync(dividend, cancellationToken);
+        return await GetDividendsAsync(householdId, userId, cancellationToken);
+    }
+
+    private async Task ApplyDividendRequestAsync(InvestmentDividend dividend, SaveDividendRequest request, InvestmentHolding holding, CancellationToken cancellationToken)
+    {
+        var date = DateTime.SpecifyKind(ToUtc(request.Date).Date, DateTimeKind.Utc);
+        var currency = string.IsNullOrWhiteSpace(request.Currency) ? holding.Currency : request.Currency.Trim().ToUpperInvariant();
+        var tax = Math.Min(Math.Max(0m, request.WithholdingTax), request.AmountGross);
+        dividend.HoldingId = holding.Id;
+        dividend.Symbol = string.IsNullOrWhiteSpace(holding.ProviderSymbol) ? holding.Symbol : holding.ProviderSymbol;
+        dividend.Date = date;
+        dividend.AmountGross = request.AmountGross;
+        dividend.WithholdingTax = tax;
+        dividend.AmountNet = request.AmountGross - tax;
+        dividend.Currency = currency;
+        dividend.FxRateToEur = string.Equals(currency, "EUR", StringComparison.OrdinalIgnoreCase)
+            ? 1m
+            : await _fxRateService.GetRateToEurAsync(currency, date, cancellationToken);
+    }
+
+    /// <summary>
+    /// Grava os dividendos do extrato (dedup por ExternalId), associados à posição pelo símbolo.
+    /// Best-effort: se a tabela ainda não existir (migração por aplicar), ignora sem falhar a importação.
+    /// </summary>
+    private async Task ImportDividendsAsync(List<BrokerDividendDto> dividends, Guid householdId, bool dryRun, InvestmentImportResultDto result, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var existingIds = new HashSet<string>(
+                (await _investmentRepository.GetDividendsByHouseholdIdAsync(householdId, cancellationToken))
+                    .Select(d => d.ExternalId).Where(id => !string.IsNullOrEmpty(id))!,
+                StringComparer.Ordinal);
+
+            var holdings = await _investmentRepository.GetByHouseholdIdAsync(householdId, cancellationToken);
+            InvestmentHolding? Match(string symbol)
+            {
+                if (string.IsNullOrWhiteSpace(symbol)) return null;
+                var bySymbol = holdings.FirstOrDefault(h => string.Equals(h.ProviderSymbol, symbol, StringComparison.OrdinalIgnoreCase));
+                if (bySymbol != null) return bySymbol;
+                var dot = symbol.IndexOf('.');
+                var baseSym = dot > 0 ? symbol[..dot] : symbol;
+                return holdings.FirstOrDefault(h => string.Equals(h.Symbol, baseSym, StringComparison.OrdinalIgnoreCase));
+            }
+
+            var toAdd = new List<InvestmentDividend>();
+            foreach (var div in dividends)
+            {
+                var extId = div.ExternalId?.Trim() ?? string.Empty;
+                if (div.AmountGross <= 0m) continue;
+                if (!string.IsNullOrEmpty(extId) && !existingIds.Add(extId)) continue; // duplicado
+                result.DividendsImported++;
+                if (dryRun) continue;
+
+                var date = ParseDateOnly(div.Date);
+                var currency = string.IsNullOrWhiteSpace(div.Currency) ? "EUR" : div.Currency.Trim().ToUpperInvariant();
+                var tax = Math.Min(Math.Max(0m, div.WithholdingTax), div.AmountGross);
+                var symbol = (div.ProviderSymbol ?? string.Empty).Trim();
+                var holding = Match(symbol);
+                toAdd.Add(new InvestmentDividend
+                {
+                    Id = Guid.NewGuid(),
+                    HouseholdId = householdId,
+                    HoldingId = holding?.Id,
+                    Symbol = holding?.ProviderSymbol ?? symbol,
+                    Date = date,
+                    AmountGross = div.AmountGross,
+                    WithholdingTax = tax,
+                    AmountNet = div.AmountGross - tax,
+                    Currency = currency,
+                    FxRateToEur = currency == "EUR" ? 1m : await _fxRateService.GetRateToEurAsync(currency, date, cancellationToken),
+                    ExternalId = string.IsNullOrEmpty(extId) ? null : extId,
+                    CreatedAt = DateTime.UtcNow,
+                });
+            }
+            if (!dryRun && toAdd.Count > 0)
+                await _investmentRepository.AddDividendsAsync(toAdd, cancellationToken);
+        }
+        catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex))
+        {
+            result.DividendsImported = 0; // migração AddInvestmentDividends por aplicar
+        }
+    }
+
     private static DateTime ParseDateOnly(string date)
     {
         if (DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var d))
@@ -753,8 +1108,87 @@ public class InvestmentService : IInvestmentService
         var quotes = await GetQuoteMapAsync(new[] { holding.ProviderSymbol }, cancellationToken);
         var rates = await _fxRateService.GetRatesToEurAsync(cancellationToken);
         var splits = await _marketDataProvider.GetSplitsAsync(holding.ProviderSymbol, cancellationToken);
-        return ToDto(holding, quotes.GetValueOrDefault(holding.ProviderSymbol), rates, splits);
+        decimal dividendsEur = 0m;
+        try
+        {
+            dividendsEur = (await _investmentRepository.GetDividendsByHoldingIdAsync(holding.Id, cancellationToken)).Sum(d => d.NetEur);
+        }
+        catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex)) { /* migração por aplicar → sem dividendos */ }
+        var fxFee = await SafeGetBrokerFxFeeAsync(holding.HouseholdId, cancellationToken);
+        return ToDto(holding, quotes.GetValueOrDefault(holding.ProviderSymbol), rates, splits, fxFee, dividendsEur);
     }
+
+    // A tabela HouseholdSettings chega com a migração AddHouseholdBrokerFxFee. Enquanto não existir, a taxa
+    // conta como 0 (comportamento anterior) e só se volta a tentar passados alguns minutos (evita um erro por pedido).
+    private static DateTime _settingsMissingUntilUtc = DateTime.MinValue;
+    private static readonly TimeSpan SettingsRetryAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>Taxa de conversão da corretora do agregado (%); 0 sem definição ou com a migração por aplicar.</summary>
+    private async Task<decimal> SafeGetBrokerFxFeeAsync(Guid householdId, CancellationToken cancellationToken)
+    {
+        if (DateTime.UtcNow < _settingsMissingUntilUtc) return 0m;
+        try
+        {
+            return await _investmentRepository.GetBrokerFxFeePercentAsync(householdId, cancellationToken);
+        }
+        catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex))
+        {
+            _settingsMissingUntilUtc = DateTime.UtcNow + SettingsRetryAfter;
+            return 0m;
+        }
+    }
+
+    public const decimal MaxBrokerFxFeePercent = 5m;
+
+    public async Task<InvestmentSettingsDto> GetSettingsAsync(Guid householdId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await UserBelongsToHouseholdAsync(userId, householdId, cancellationToken)) return new InvestmentSettingsDto();
+        return new InvestmentSettingsDto { BrokerFxFeePercent = await SafeGetBrokerFxFeeAsync(householdId, cancellationToken) };
+    }
+
+    public async Task<InvestmentSettingsDto?> SaveSettingsAsync(SaveInvestmentSettingsRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await UserBelongsToHouseholdAsync(userId, householdId, cancellationToken))
+            return null;
+        if (request.BrokerFxFeePercent < 0m || request.BrokerFxFeePercent > MaxBrokerFxFeePercent)
+            throw new ArgumentException("A taxa de conversão tem de estar entre 0% e 5%.");
+
+        var percent = Math.Round(request.BrokerFxFeePercent, 4);
+        await _investmentRepository.SetBrokerFxFeePercentAsync(householdId, percent, cancellationToken);
+        _settingsMissingUntilUtc = DateTime.MinValue; // gravou → a tabela existe
+        return new InvestmentSettingsDto { BrokerFxFeePercent = percent };
+    }
+
+    /// <summary>Dividendos do agregado; lista vazia se a tabela ainda não existe (migração por aplicar).</summary>
+    /// <summary>Outros movimentos de caixa (juros, taxas, spinoffs); tabela em falta → nenhum.</summary>
+    private async Task<IReadOnlyList<InvestmentCashMovement>> SafeGetCashMovementsAsync(Guid householdId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _investmentRepository.GetCashMovementsByHouseholdIdAsync(householdId, cancellationToken);
+        }
+        catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex))
+        {
+            return Array.Empty<InvestmentCashMovement>();
+        }
+    }
+
+    private async Task<IReadOnlyList<InvestmentDividend>> SafeGetDividendsAsync(Guid householdId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _investmentRepository.GetDividendsByHouseholdIdAsync(householdId, cancellationToken);
+        }
+        catch (Exception ex) when (SchemaGuard.IsMissingSchema(ex))
+        {
+            return Array.Empty<InvestmentDividend>();
+        }
+    }
+
+    private static Dictionary<Guid, decimal> DividendsByHolding(IEnumerable<InvestmentDividend> dividends)
+        => dividends.Where(d => d.HoldingId.HasValue)
+            .GroupBy(d => d.HoldingId!.Value)
+            .ToDictionary(g => g.Key, g => g.Sum(d => d.NetEur));
 
     private async Task<Dictionary<string, InstrumentQuote>> GetQuoteMapAsync(IEnumerable<string> symbols, CancellationToken cancellationToken)
     {
@@ -786,47 +1220,47 @@ public class InvestmentService : IInvestmentService
     private static DateTime ToUtc(DateTime value)
         => value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
-    private static InvestmentHoldingDto ToDto(InvestmentHolding h, InstrumentQuote? quote, IReadOnlyDictionary<string, decimal> rates, IReadOnlyList<StockSplit> splits)
+    private static InvestmentHoldingDto ToDto(InvestmentHolding h, InstrumentQuote? quote, IReadOnlyDictionary<string, decimal> rates, IReadOnlyList<StockSplit> splits, decimal householdFxFeePercent, decimal dividendsEur = 0m)
     {
         decimal RateOf(string ccy) => rates.TryGetValue(ccy, out var r) ? r : 1m;
 
-        // Quantidades ajustadas a splits (escala atual): os preços do Yahoo já vêm ajustados, por isso
-        // a quantidade tem de acompanhar (cada transação × fator dos splits ocorridos depois dela).
-        // Sem splits, o fator é 1 e tudo fica igual ao comportamento anterior.
-        decimal netQty = 0m, buyQty = 0m, buyCostEur = 0m, buyCostCcy = 0m;
-        foreach (var t in h.Transactions)
-        {
-            var adjQty = SplitMath.AdjustQuantity(t.Quantity, splits, DateOnly.FromDateTime(t.Date));
-            if (t.Operation == InvestmentOperation.Buy)
-            {
-                var costCcy = t.Quantity * t.UnitPrice + t.Commission;
-                buyCostCcy += costCcy;
-                buyCostEur += costCcy * t.FxRateToEur * (1m + t.FxFeePercent / 100m);
-                buyQty += adjQty;
-                netQty += adjQty;
-            }
-            else
-            {
-                netQty -= adjQty;
-            }
-        }
-
-        // Custo médio por unidade na escala atual (para bater com o preço atual). buyCost* não muda com splits.
-        var avgCost = buyQty > 0 ? buyCostCcy / buyQty : 0m; // na moeda do instrumento, para apresentação
-        var avgCostEur = buyQty > 0 ? buyCostEur / buyQty : 0m;
-        var investedEur = netQty * avgCostEur;
+        // Ledger pelo custo médio ponderado (igual ao gráfico de evolução). Quantidades ajustadas a splits
+        // (escala atual): os preços do Yahoo já vêm ajustados, por isso a quantidade tem de acompanhar.
+        var ledger = PositionMath.Compute(h.Transactions, splits);
+        var netQty = ledger.NetQuantity;
+        var avgCost = ledger.AverageCostCcy; // na moeda do instrumento, para apresentação
+        var investedEur = ledger.InvestedEur;
 
         decimal? currentPrice = quote?.Price;
         decimal? currentValueEur = null;
         decimal? returnEur = null;
         decimal? returnPct = null;
+        decimal? dayChangeEur = null;
+        decimal? dayChangePct = null;
 
         if (quote != null)
         {
-            currentValueEur = netQty * quote.Price * RateOf(quote.Currency);
+            // Valor em EUR líquido da taxa de conversão da corretora (o que receberia ao vender), como a corretora mostra.
+            var rate = RateOf(quote.Currency) * PositionMath.SellFxFeeFactor(h.Transactions, h.Currency, householdFxFeePercent);
+            currentValueEur = netQty * quote.Price * rate;
             returnEur = currentValueEur - investedEur;
             returnPct = investedEur != 0 ? returnEur / Math.Abs(investedEur) * 100m : null;
+
+            if (PositionMath.DayChange(netQty, quote.Price, quote.PreviousClose, rate) is { } day)
+            {
+                dayChangeEur = day.Eur;
+                dayChangePct = day.Pct;
+            }
         }
+
+        // Retorno total = não realizado + realizado + dividendos. Posição aberta sem cotação → desconhecido.
+        var isOpen = netQty > 0.000000001m;
+        decimal? totalReturnEur = isOpen
+            ? (returnEur is { } u ? u + ledger.RealizedGainEur + dividendsEur : null)
+            : ledger.RealizedGainEur + dividendsEur;
+        decimal? totalReturnPct = totalReturnEur is { } tr && ledger.TotalBuyCostEur > 0m
+            ? tr / ledger.TotalBuyCostEur * 100m
+            : null;
 
         return new InvestmentHoldingDto
         {
@@ -847,6 +1281,14 @@ public class InvestmentService : IInvestmentService
             CurrentValueEur = currentValueEur,
             ReturnEur = returnEur,
             ReturnPct = returnPct,
+            PreviousClose = quote?.PreviousClose,
+            DayChangeEur = dayChangeEur,
+            DayChangePct = dayChangePct,
+            RealizedGainEur = ledger.RealizedGainEur,
+            RealizedCostEur = ledger.RealizedCostEur,
+            DividendsEur = dividendsEur,
+            TotalReturnEur = totalReturnEur,
+            TotalReturnPct = totalReturnPct,
             Transactions = h.Transactions
                 .OrderByDescending(t => t.Date)
                 .ThenByDescending(t => t.CreatedAt)

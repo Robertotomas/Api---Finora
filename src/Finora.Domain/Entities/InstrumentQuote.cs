@@ -18,4 +18,7 @@ public class InstrumentQuote : BaseEntity
 
     /// <summary>Data a que o preço se refere (fecho).</summary>
     public DateTime AsOf { get; set; }
+
+    /// <summary>Fecho da sessão anterior (para a variação do dia). Null se o fornecedor não o deu.</summary>
+    public decimal? PreviousClose { get; set; }
 }

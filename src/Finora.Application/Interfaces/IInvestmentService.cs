@@ -24,6 +24,12 @@ public interface IInvestmentService
     /// <summary>Série de valor de uma posição (EUR) no intervalo. from/to nulos = desde a 1ª compra até hoje.</summary>
     Task<InvestmentHistoryDto?> GetHoldingHistoryAsync(Guid holdingId, Guid userId, DateOnly? from, DateOnly? to, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Carteira (EUR) no início e no fim do período (ex.: fim do mês anterior → fim do mês), por posição, com o dinheiro
+    /// por investir e os depósitos do período. Uso interno (relatório mensal). null se não há investimentos até <paramref name="end"/>.
+    /// </summary>
+    Task<InvestmentPeriodDto?> GetPeriodAsync(Guid householdId, DateOnly start, DateOnly end, CancellationToken cancellationToken = default);
+
     /// <summary>Cotação histórica de um ticker (na moeda do instrumento), para o mini-gráfico de pré-visualização.</summary>
     Task<InstrumentPriceHistoryDto> GetInstrumentHistoryAsync(string providerSymbol, DateOnly from, DateOnly to, CancellationToken cancellationToken = default);
 
@@ -41,4 +47,22 @@ public interface IInvestmentService
 
     /// <summary>Elimina um depósito; se tinha debitado uma conta, devolve o montante ao saldo.</summary>
     Task<InvestmentDepositsDto> DeleteDepositAsync(Guid depositId, Guid householdId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Dividendos do agregado (totais em EUR + lista, mais recente primeiro).</summary>
+    Task<InvestmentDividendsDto> GetDividendsAsync(Guid householdId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Adiciona um dividendo à mão. null se a posição não existir neste agregado.</summary>
+    Task<InvestmentDividendsDto?> AddDividendAsync(SaveDividendRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Edita um dividendo. null se não existir (ou a posição não pertencer ao agregado).</summary>
+    Task<InvestmentDividendsDto?> UpdateDividendAsync(Guid dividendId, SaveDividendRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Elimina um dividendo. null se não existir.</summary>
+    Task<InvestmentDividendsDto?> DeleteDividendAsync(Guid dividendId, Guid householdId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Definições de investimentos do agregado (taxa de conversão da corretora). 0 se a migração ainda não estiver aplicada.</summary>
+    Task<InvestmentSettingsDto> GetSettingsAsync(Guid householdId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Grava as definições (taxa 0–5%, senão ArgumentException). null se o utilizador não pertencer ao agregado. Lança exceção de esquema se a tabela ainda não existir.</summary>
+    Task<InvestmentSettingsDto?> SaveSettingsAsync(SaveInvestmentSettingsRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default);
 }

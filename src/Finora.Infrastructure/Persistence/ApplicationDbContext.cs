@@ -31,7 +31,10 @@ public class ApplicationDbContext : DbContext
     public DbSet<InvestmentHolding> InvestmentHoldings => Set<InvestmentHolding>();
     public DbSet<InvestmentTransaction> InvestmentTransactions => Set<InvestmentTransaction>();
     public DbSet<InvestmentDeposit> InvestmentDeposits => Set<InvestmentDeposit>();
+    public DbSet<InvestmentCashMovement> InvestmentCashMovements => Set<InvestmentCashMovement>();
     public DbSet<InstrumentQuote> InstrumentQuotes => Set<InstrumentQuote>();
+    public DbSet<InvestmentDividend> InvestmentDividends => Set<InvestmentDividend>();
+    public DbSet<HouseholdSettings> HouseholdSettings => Set<HouseholdSettings>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -49,6 +52,16 @@ public class ApplicationDbContext : DbContext
                 .HasForeignKey(e => e.PrimaryAccountId)
                 .OnDelete(DeleteBehavior.SetNull)
                 .IsRequired(false);
+        });
+
+        modelBuilder.Entity<HouseholdSettings>(entity =>
+        {
+            entity.HasKey(e => e.HouseholdId);
+            entity.Property(e => e.BrokerFxFeePercent).HasPrecision(7, 4).HasDefaultValue(0m).IsRequired();
+            entity.HasOne(e => e.Household)
+                .WithOne()
+                .HasForeignKey<HouseholdSettings>(e => e.HouseholdId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<User>(entity =>
@@ -354,13 +367,57 @@ public class ApplicationDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<InvestmentCashMovement>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Amount).HasPrecision(18, 2);
+            entity.Property(e => e.Currency).HasMaxLength(8);
+            entity.Property(e => e.Kind).HasMaxLength(20);
+            entity.Property(e => e.Description).HasMaxLength(200);
+            entity.Property(e => e.ExternalId).HasMaxLength(80);
+            entity.HasIndex(e => e.HouseholdId);
+            entity.HasIndex(e => e.ExternalId);
+
+            entity.HasOne(e => e.Household)
+                .WithMany()
+                .HasForeignKey(e => e.HouseholdId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<InstrumentQuote>(entity =>
         {
             entity.HasKey(e => e.Id);
             entity.Property(e => e.ProviderSymbol).HasMaxLength(48);
             entity.Property(e => e.Currency).HasMaxLength(8);
             entity.Property(e => e.Price).HasPrecision(18, 6);
+            entity.Property(e => e.PreviousClose).HasPrecision(18, 6);
             entity.HasIndex(e => e.ProviderSymbol).IsUnique();
+        });
+
+        modelBuilder.Entity<InvestmentDividend>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Symbol).HasMaxLength(48);
+            entity.Property(e => e.AmountGross).HasPrecision(18, 6);
+            entity.Property(e => e.WithholdingTax).HasPrecision(18, 6);
+            entity.Property(e => e.AmountNet).HasPrecision(18, 6);
+            entity.Property(e => e.Currency).HasMaxLength(8);
+            entity.Property(e => e.FxRateToEur).HasPrecision(18, 8);
+            entity.Property(e => e.ExternalId).HasMaxLength(80);
+            entity.Ignore(e => e.NetEur);
+            entity.HasIndex(e => e.HouseholdId);
+            entity.HasIndex(e => e.HoldingId);
+            entity.HasIndex(e => e.ExternalId);
+
+            entity.HasOne(e => e.Household)
+                .WithMany()
+                .HasForeignKey(e => e.HouseholdId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.Holding)
+                .WithMany()
+                .HasForeignKey(e => e.HoldingId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<CoupleInvitation>(entity =>

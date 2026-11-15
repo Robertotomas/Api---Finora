@@ -294,7 +294,18 @@ public class MarketDataProvider : IMarketDataProvider
             if (meta.TryGetProperty("regularMarketTime", out var t) && t.ValueKind == JsonValueKind.Number)
                 asOf = DateTimeOffset.FromUnixTimeSeconds(t.GetInt64()).UtcDateTime;
 
-            return new MarketQuote(providerSymbol, price, currency, asOf);
+            // Fecho anterior (variação do dia). Com range=1d o chartPreviousClose = fecho da sessão anterior.
+            decimal? previousClose = null;
+            foreach (var key in new[] { "regularMarketPreviousClose", "previousClose", "chartPreviousClose" })
+            {
+                if (meta.TryGetProperty(key, out var pcEl) && TryDecimal(pcEl, out var pc) && pc > 0m)
+                {
+                    previousClose = pc;
+                    break;
+                }
+            }
+
+            return new MarketQuote(providerSymbol, price, currency, asOf, previousClose);
         }
         catch (Exception ex)
         {
