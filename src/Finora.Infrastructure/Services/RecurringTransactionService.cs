@@ -135,6 +135,7 @@ public class RecurringTransactionService : IRecurringTransactionService
             ResponsibleUserId = responsibleUserId,
             Frequency = frequency,
             AnnualMonth = NormalizeAnnualMonth(frequency, request.AnnualMonth),
+            DayOfMonth = NormalizeDayOfMonth(request.DayOfMonth),
             StartMonth = frequency == Domain.Enums.RecurringFrequency.Monthly ? now.Month : 1,
             StartYear = now.Year,
             EndMonth = null,
@@ -171,6 +172,7 @@ public class RecurringTransactionService : IRecurringTransactionService
         entity.ResponsibleUserId = await ResolveResponsibleUserAsync(request.ResponsibleUserId, request.Type, entity.HouseholdId, cancellationToken);
         entity.Frequency = frequency;
         entity.AnnualMonth = NormalizeAnnualMonth(frequency, request.AnnualMonth);
+        entity.DayOfMonth = NormalizeDayOfMonth(request.DayOfMonth);
         // Non-monthly recorrentes contam desde o início do ano (igual ao comportamento das anuais);
         // ao mudar de mensal → não-mensal, ajusta o mês de início.
         if (frequency != Domain.Enums.RecurringFrequency.Monthly && entity.StartMonth != 1)
@@ -219,6 +221,9 @@ public class RecurringTransactionService : IRecurringTransactionService
         return Math.Clamp(annualMonth.Value, 1, 12);
     }
 
+    /// <summary>Dia 1-31 (o ajuste aos meses curtos é feito em <c>DayInMonth</c>); null fica null (= dia 1).</summary>
+    private static int? NormalizeDayOfMonth(int? day) => day is null ? null : Math.Clamp(day.Value, 1, 31);
+
     private async Task<bool> UserBelongsToHouseholdAsync(Guid userId, Guid householdId, CancellationToken cancellationToken)
     {
         var user = await _userRepository.GetByIdAsync(userId, cancellationToken);
@@ -242,6 +247,7 @@ public class RecurringTransactionService : IRecurringTransactionService
             ResponsibleUserId = r.ResponsibleUserId,
             Frequency = (int)r.Frequency,
             AnnualMonth = r.AnnualMonth,
+            DayOfMonth = r.DayOfMonth,
             StartMonth = r.StartMonth,
             StartYear = r.StartYear,
             EndMonth = r.EndMonth,

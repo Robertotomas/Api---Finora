@@ -32,4 +32,8 @@ public record UpdateRecurringTransactionRequest
 
     [Range(1, 12)]
     public int? AnnualMonth { get; init; }
+
+    /// <summary>Dia do mês (1-31) em que acontece; nos meses mais curtos, o último dia. Null = dia 1.</summary>
+    [Range(1, 31)]
+    public int? DayOfMonth { get; init; }
 }

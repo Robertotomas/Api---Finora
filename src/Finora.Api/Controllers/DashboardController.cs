@@ -363,7 +363,7 @@ public class DashboardController : ControllerBase
                                     (created.Year < d.Year || (created.Year == d.Year && created.Month <= d.Month)))
                         .ToList();
                     var recurringAdj = CalculateRecurringAdjustment(
-                        activeRecurring, existingAccounts, archivedIds, d.Year, d.Month);
+                        activeRecurring, existingAccounts, archivedIds, d.Year, d.Month, d);
                     balance += recurringAdj;
                 }
 
@@ -392,7 +392,8 @@ public class DashboardController : ControllerBase
         List<Domain.Entities.Account> activeAccounts,
         HashSet<Guid> archivedIds,
         int throughYear,
-        int throughMonth)
+        int throughMonth,
+        DateOnly asOf)
     {
         if (recurring.Count == 0) return 0m;
 
@@ -425,6 +426,8 @@ public class DashboardController : ControllerBase
                 var m = (ym - 1) % 12 + 1;
 
                 if (!IsRecurringActiveInMonth(r, y, m)) continue;
+                // No mês do dia do ponto, só a partir do dia da recorrente (31 → último dia do mês).
+                if (!r.HasOccurredByDay(y, m, asOf)) continue;
 
                 var amount = r.AmountForMonth(m);
                 if (amount == 0m) continue;

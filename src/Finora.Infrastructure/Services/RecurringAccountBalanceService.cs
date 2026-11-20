@@ -30,6 +30,7 @@ public class RecurringAccountBalanceService : IRecurringAccountBalanceService
             throw new ArgumentOutOfRangeException(nameof(throughMonth));
 
         var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(now);
         if (throughYear * 12 + throughMonth > now.Year * 12 + now.Month)
         {
             throughYear = now.Year;
@@ -100,6 +101,9 @@ public class RecurringAccountBalanceService : IRecurringAccountBalanceService
                 foreach (var r in recurring)
                 {
                     if (!IsActiveInMonth(r, y, mo))
+                        continue;
+                    // Mês corrente: só conta a partir do dia do mês da recorrente (ex.: salário a 25).
+                    if (!r.HasOccurredByDay(y, mo, today))
                         continue;
 
                     var amount = r.AmountForMonth(mo);

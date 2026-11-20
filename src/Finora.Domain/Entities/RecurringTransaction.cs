@@ -42,6 +42,12 @@ public class RecurringTransaction : BaseEntity
     /// </summary>
     public int? AnnualMonth { get; set; }
 
+    /// <summary>
+    /// Dia do mês (1-31) em que a recorrente acontece. Null = dia 1 (recorrentes antigas).
+    /// Nos meses com menos dias acontece no último dia (ver <see cref="DayInMonth"/>).
+    /// </summary>
+    public int? DayOfMonth { get; set; }
+
     /// <summary>First month (1-12) when this recurring applies.</summary>
     public int StartMonth { get; set; }
     /// <summary>First year when this recurring applies.</summary>
@@ -78,6 +84,28 @@ public class RecurringTransaction : BaseEntity
         var interval = 12 / OccurrencesPerYear;
         var diff = ((month - AnnualMonth.Value) % interval + interval) % interval;
         return diff == 0 ? Amount : 0m;
+    }
+
+    /// <summary>
+    /// Dia efetivo da recorrente num (ano, mês): o dia escolhido, limitado ao último dia do mês
+    /// (31 → 30 em abril, 28/29 em fevereiro). Null/fora de 1-31 → dia 1.
+    /// ⚠️ Espelhada no frontend (`recurringDayInMonth` em src/types/recurringTransaction.ts).
+    /// </summary>
+    public int DayInMonth(int year, int month)
+    {
+        var day = DayOfMonth is >= 1 and <= 31 ? DayOfMonth.Value : 1;
+        return Math.Min(day, DateTime.DaysInMonth(year, month));
+    }
+
+    /// <summary>
+    /// Já aconteceu no mês de <paramref name="today"/>? Meses anteriores contam por inteiro;
+    /// no mês corrente só a partir do dia efetivo (<see cref="DayInMonth"/>).
+    /// </summary>
+    public bool HasOccurredByDay(int year, int month, DateOnly today)
+    {
+        if (year < today.Year || (year == today.Year && month < today.Month)) return true;
+        if (year > today.Year || (year == today.Year && month > today.Month)) return false;
+        return today.Day >= DayInMonth(year, month);
     }
 
     /// <summary>
