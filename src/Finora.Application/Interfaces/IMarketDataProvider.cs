@@ -18,7 +18,9 @@ public record MarketQuote(
     decimal Price,
     string Currency,
     DateTime AsOf,
-    decimal? PreviousClose = null);
+    decimal? PreviousClose = null,
+    /// <summary>Nome completo do instrumento (Yahoo longName, senão shortName). Usado para completar nomes curtos importados.</summary>
+    string? LongName = null);
 
 /// <summary>Preço de fecho diário (histórico), na moeda do instrumento.</summary>
 public record PricePoint(DateOnly Date, decimal Close);
