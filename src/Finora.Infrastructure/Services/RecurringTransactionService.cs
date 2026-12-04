@@ -159,6 +159,17 @@ public class RecurringTransactionService : IRecurringTransactionService
         if (account == null || account.HouseholdId != entity.HouseholdId)
             return null;
 
+        // Mesma validação do create: a conta de destino de uma transferência tem de existir, ser
+        // diferente da de origem e pertencer a este agregado (antes aceitava contas de outro agregado).
+        if (request.Type == Domain.Enums.TransactionType.Transfer)
+        {
+            if (!request.DestinationAccountId.HasValue || request.DestinationAccountId.Value == request.AccountId)
+                return null;
+            var destAccount = await _accountRepository.GetByIdAsync(request.DestinationAccountId.Value, cancellationToken);
+            if (destAccount == null || destAccount.HouseholdId != entity.HouseholdId)
+                return null;
+        }
+
         var frequency = (Domain.Enums.RecurringFrequency)request.Frequency;
 
         entity.AccountId = request.AccountId;

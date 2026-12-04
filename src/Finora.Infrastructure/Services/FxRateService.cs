@@ -55,7 +55,12 @@ public class FxRateService : IFxRateService
         if (string.IsNullOrWhiteSpace(currency) || string.Equals(currency, "EUR", StringComparison.OrdinalIgnoreCase))
             return 1m;
 
-        var key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        // Datas fora do intervalo do BCE não geram chaves novas (limita a cache por data).
+        var day = DateOnly.FromDateTime(date);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (day < MinFxDate) day = MinFxDate;
+        if (day > today) day = today;
+        var key = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (!Cache.TryGetValue(key, out var map))
         {
             await Lock.WaitAsync(cancellationToken);
@@ -64,7 +69,8 @@ public class FxRateService : IFxRateService
                 if (!Cache.TryGetValue(key, out map))
                 {
                     map = await FetchAsync($"{_options.FxBaseUrl}/{key}?from=EUR", cancellationToken);
-                    Cache[key] = map;
+                    // Só "EUR" = o pedido falhou: não guardar, para não fixar uma falha.
+                    if (map.Count > 1) Cache[key] = map;
                 }
             }
             finally
@@ -81,16 +87,40 @@ public class FxRateService : IFxRateService
     }
 
     // Cache da série histórica por chave "ccy|from|to" (imutável depois de fechada).
+    // Limitada: só códigos ISO válidos, datas dentro do intervalo do BCE, sem guardar falhas, e no
+    // máximo MaxSeriesEntries entradas (ao atingir, esvazia). Antes a chave vinha de texto do cliente
+    // (importação) e a cache crescia sem fim — auditoria de segurança, dez/2026.
     private static readonly ConcurrentDictionary<string, Dictionary<DateOnly, decimal>> SeriesCache = new();
+    internal const int MaxSeriesEntries = 500;
+
+    /// <summary>Primeiro dia com câmbios de referência do BCE (frankfurter).</summary>
+    public static readonly DateOnly MinFxDate = new(1999, 1, 4);
+
+    /// <summary>Código de moeda ISO-4217 normalizado (3 letras A-Z) ou null se inválido.</summary>
+    public static string? NormalizeCurrency(string? currency)
+    {
+        if (string.IsNullOrWhiteSpace(currency)) return null;
+        var c = currency.Trim().ToUpperInvariant();
+        return c.Length == 3 && c.All(ch => ch is >= 'A' and <= 'Z') ? c : null;
+    }
+
+    /// <summary>Limita [from, to] a [1999-01-04, hoje]. Null se o intervalo ficar vazio.</summary>
+    public static (DateOnly From, DateOnly To)? ClampRange(DateOnly from, DateOnly to, DateOnly today)
+    {
+        if (from < MinFxDate) from = MinFxDate;
+        if (to > today) to = today;
+        return to < from ? null : (from, to);
+    }
 
     public async Task<IReadOnlyDictionary<DateOnly, decimal>> GetRateSeriesToEurAsync(string currency, DateOnly from, DateOnly to, CancellationToken cancellationToken = default)
     {
         var empty = new Dictionary<DateOnly, decimal>();
-        if (string.IsNullOrWhiteSpace(currency) || string.Equals(currency, "EUR", StringComparison.OrdinalIgnoreCase))
-            return empty;
-        if (to < from) return empty;
+        var ccy = NormalizeCurrency(currency);
+        if (ccy == null || ccy == "EUR") return empty;
+        var range = ClampRange(from, to, DateOnly.FromDateTime(DateTime.UtcNow));
+        if (range == null) return empty;
+        (from, to) = range.Value;
 
-        var ccy = currency.ToUpperInvariant();
         var key = $"{ccy}|{from:yyyy-MM-dd}|{to:yyyy-MM-dd}";
         if (SeriesCache.TryGetValue(key, out var cached)) return cached;
 
@@ -125,7 +155,12 @@ public class FxRateService : IFxRateService
             _logger.LogWarning(ex, "FX series fetch failed for {Url}; using EUR-only.", url);
         }
 
-        SeriesCache[key] = map;
+        // Falhas/respostas vazias não ficam em cache (tenta-se de novo no próximo pedido).
+        if (map.Count > 0)
+        {
+            if (SeriesCache.Count >= MaxSeriesEntries) SeriesCache.Clear();
+            SeriesCache[key] = map;
+        }
         return map;
     }
 

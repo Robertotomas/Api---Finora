@@ -36,18 +36,12 @@ public class InvestmentsController : ControllerBase
         }
     }
 
-    private Guid? HouseholdIdFromClaim
-    {
-        get
-        {
-            var id = User.FindFirstValue("household_id");
-            return !string.IsNullOrEmpty(id) && Guid.TryParse(id, out var guid) ? guid : null;
-        }
-    }
 
     private async Task<Guid?> ResolveHouseholdIdAsync(CancellationToken cancellationToken)
     {
-        if (HouseholdIdFromClaim is { } id) return id;
+        // O agregado resolve-se SEMPRE pela BD (nunca pelo claim household_id do JWT, que pode estar
+        // desatualizado até 60 min depois de sair de um casal — auditoria de segurança, dez/2026).
+
         if (UserId is not { } userId) return null;
         var household = await _householdService.GetOrCreateForUserAsync(userId, cancellationToken);
         return household?.Id;
@@ -121,6 +115,8 @@ public class InvestmentsController : ControllerBase
         if (UserId == null) return NotFound();
         var householdId = await ResolveHouseholdIdAsync(cancellationToken);
         if (householdId == null) return NotFound();
+        // Escrita de depósitos é só Pro/Couple (como o resto dos investimentos; mexe em saldos de contas).
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
         var summary = await _investmentService.AddManualDepositAsync(request, householdId.Value, UserId.Value, cancellationToken);
         return Ok(summary);
     }
@@ -133,6 +129,8 @@ public class InvestmentsController : ControllerBase
         if (UserId == null) return NotFound();
         var householdId = await ResolveHouseholdIdAsync(cancellationToken);
         if (householdId == null) return NotFound();
+        // Escrita de depósitos é só Pro/Couple (como o resto dos investimentos; mexe em saldos de contas).
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
         var summary = await _investmentService.UpdateDepositAsync(id, request, householdId.Value, UserId.Value, cancellationToken);
         return Ok(summary);
     }
@@ -145,6 +143,8 @@ public class InvestmentsController : ControllerBase
         if (UserId == null) return NotFound();
         var householdId = await ResolveHouseholdIdAsync(cancellationToken);
         if (householdId == null) return NotFound();
+        // Escrita de depósitos é só Pro/Couple (como o resto dos investimentos; mexe em saldos de contas).
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
         var summary = await _investmentService.DeleteDepositAsync(id, householdId.Value, UserId.Value, cancellationToken);
         return Ok(summary);
     }

@@ -10,12 +10,15 @@ public interface IAuthService
     /// Autentica com email/password. Lança <see cref="Exceptions.EmailNotConfirmedException"/>
     /// quando as credenciais são válidas mas o email ainda não foi confirmado.
     /// </summary>
-    Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default);
+    Task<AuthResponse> LoginAsync(LoginRequest request, string? clientIp = null, CancellationToken cancellationToken = default);
     Task<UserDto?> GetProfileAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<UserDto?> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Exchange a valid refresh token for a new access + refresh token pair.</summary>
     Task<AuthResponse> RefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default);
+
+    /// <summary>Revoga um refresh token (logout). Sem erro se não existir ou já estiver revogado.</summary>
+    Task RevokeRefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default);
 
     /// <summary>New JWT after household or other server-side identity changes (internal use).</summary>
     Task<AuthResponse> RefreshTokenForUserAsync(Guid userId, CancellationToken cancellationToken = default);

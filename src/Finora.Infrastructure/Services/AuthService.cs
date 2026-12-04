@@ -26,8 +26,8 @@ public class AuthService : IAuthService
     private readonly JwtOptions _jwtOptions;
     private readonly AppOptions _appOptions;
 
-    private const int MaxFailedAttempts = 5;
-    private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(15);
+
+
     private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(30);
     private static readonly TimeSpan PasswordResetLifetime = TimeSpan.FromHours(1);
     private static readonly TimeSpan EmailConfirmationLifetime = TimeSpan.FromHours(24);
@@ -142,7 +142,7 @@ public class AuthService : IAuthService
         return new RegisterResult { RequiresEmailConfirmation = true, Email = user.Email };
     }
 
-    public async Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
+    public async Task<AuthResponse> LoginAsync(LoginRequest request, string? clientIp = null, CancellationToken cancellationToken = default)
     {
         var user = await _dbContext.Users
             .FirstOrDefaultAsync(u => u.Email.ToLower() == request.Email.ToLower(), cancellationToken);
@@ -150,27 +150,19 @@ public class AuthService : IAuthService
         if (user == null)
             throw new UnauthorizedAccessException("Email ou palavra-passe incorretos.");
 
-        // Check lockout
-        if (user.LockedUntil.HasValue && user.LockedUntil.Value > DateTime.UtcNow)
-        {
-            var remaining = (int)Math.Ceiling((user.LockedUntil.Value - DateTime.UtcNow).TotalMinutes);
-            throw new UnauthorizedAccessException($"Conta temporariamente bloqueada. Tenta novamente em {remaining} minuto(s).");
-        }
+        // Bloqueio por (conta, IP) — ver LoginThrottle: falhas de outra pessoa não bloqueiam o dono.
+        var throttleKey = LoginThrottle.Key(user.Id, clientIp);
+        var now = DateTime.UtcNow;
+        if (LoginThrottle.Shared.LockedMinutesRemaining(throttleKey, now) is { } remaining)
+            throw new UnauthorizedAccessException($"Demasiadas tentativas falhadas. Tente novamente em {remaining} minuto(s).");
 
         if (!BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
         {
-            // Increment failed attempts
-            user.FailedLoginAttempts++;
-            if (user.FailedLoginAttempts >= MaxFailedAttempts)
-            {
-                user.LockedUntil = DateTime.UtcNow.Add(LockoutDuration);
-                user.FailedLoginAttempts = 0;
-                await _dbContext.SaveChangesAsync(cancellationToken);
-                throw new UnauthorizedAccessException($"Conta bloqueada por {(int)LockoutDuration.TotalMinutes} minutos após demasiadas tentativas falhadas.");
-            }
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (LoginThrottle.Shared.RegisterFailure(throttleKey, now))
+                throw new UnauthorizedAccessException($"Demasiadas tentativas falhadas. Tente novamente em {(int)LoginThrottle.LockoutDuration.TotalMinutes} minutos.");
             throw new UnauthorizedAccessException("Email ou palavra-passe incorretos.");
         }
+        LoginThrottle.Shared.Reset(throttleKey);
 
         // Password correta: bloquear se o email ainda não foi confirmado.
         // (Verificado só após a password para não revelar o estado a quem erra a password.)
@@ -216,7 +208,7 @@ public class AuthService : IAuthService
         {
             stored.IsRevoked = true;
             await _dbContext.SaveChangesAsync(cancellationToken);
-            throw new UnauthorizedAccessException("Refresh token expirado. Faz login novamente.");
+            throw new UnauthorizedAccessException("Sessão expirada. Inicie sessão novamente.");
         }
 
         // Revoke old token (rotation)
@@ -224,6 +216,16 @@ public class AuthService : IAuthService
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         return await GenerateAuthResponseAsync(stored.User!, cancellationToken);
+    }
+
+    public async Task RevokeRefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) return;
+        var tokenHash = HashToken(refreshToken);
+        // Ter o refresh token é a prova suficiente para o revogar (é o que o logout envia).
+        await _dbContext.RefreshTokens
+            .Where(rt => rt.TokenHash == tokenHash && !rt.IsRevoked)
+            .ExecuteUpdateAsync(s => s.SetProperty(rt => rt.IsRevoked, true), cancellationToken);
     }
 
     public async Task<AuthResponse> RefreshTokenForUserAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -287,6 +289,7 @@ public class AuthService : IAuthService
         user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword, BCrypt.Net.BCrypt.GenerateSalt(10));
         user.FailedLoginAttempts = 0;
         user.LockedUntil = null;
+        LoginThrottle.Shared.ResetUser(user.Id);
         user.UpdatedAt = DateTime.UtcNow;
 
         token.UsedAt = DateTime.UtcNow;

@@ -67,7 +67,7 @@ public class AuthController : ControllerBase
     {
         try
         {
-            var response = await _authService.LoginAsync(request, cancellationToken);
+            var response = await _authService.LoginAsync(request, HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken);
             return Ok(response);
         }
         catch (EmailNotConfirmedException ex)
@@ -171,7 +171,7 @@ public class AuthController : ControllerBase
     /// </summary>
     [HttpPost("refresh")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth")]
+    [EnableRateLimiting("refresh")]
     [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<AuthResponse>> Refresh([FromBody] RefreshTokenRequest request, CancellationToken cancellationToken)
@@ -185,6 +185,20 @@ public class AuthController : ControllerBase
         {
             return Unauthorized(new { message = ex.Message });
         }
+    }
+
+    /// <summary>
+    /// Terminar sessão: revoga o refresh token no servidor (um token roubado deixa de servir).
+    /// Responde sempre 204 — não revela se o token existia.
+    /// </summary>
+    [HttpPost("logout")]
+    [AllowAnonymous]
+    [EnableRateLimiting("refresh")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Logout([FromBody] RefreshTokenRequest request, CancellationToken cancellationToken)
+    {
+        await _authService.RevokeRefreshTokenAsync(request.RefreshToken, cancellationToken);
+        return NoContent();
     }
 
     /// <summary>

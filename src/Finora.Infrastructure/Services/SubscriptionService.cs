@@ -48,15 +48,11 @@ public class SubscriptionService : ISubscriptionService
 
     public async Task<SubscriptionPlan?> GetActivePlanAsync(Guid householdId, CancellationToken cancellationToken = default)
     {
+        // O plano vem SÓ de uma subscrição ativa (criada pelo Stripe). Sem linha ativa = Free.
+        // Já não há fallback "HouseholdType.Couple ⇒ Couple": o tipo era alterável pelo cliente e dava
+        // o plano Couple sem pagar (auditoria de segurança, dez/2026).
         var active = await _subscriptionRepository.GetActiveByHouseholdIdAsync(householdId, cancellationToken);
-        if (active != null) return active.Plan;
-
-        // Backward compatibility: older households may have no subscription row yet.
-        var household = await _householdRepository.GetByIdAsync(householdId, cancellationToken);
-        if (household?.Type == HouseholdType.Couple)
-            return SubscriptionPlan.Couple;
-
-        return SubscriptionPlan.Free;
+        return active?.Plan ?? SubscriptionPlan.Free;
     }
 
     public async Task<bool> CanAddAccountAsync(Guid householdId, CancellationToken cancellationToken = default)
@@ -130,57 +126,6 @@ public class SubscriptionService : ISubscriptionService
         if (active == null || active.Plan == SubscriptionPlan.Free)
             return null;
         return active.StartedAt;
-    }
-
-    public async Task UpgradeAsync(Guid householdId, SubscriptionPlan plan, CancellationToken cancellationToken = default)
-    {
-        var now = DateTime.UtcNow;
-
-        // Cancel previous active subscription
-        var previous = await _subscriptionRepository.GetActiveByHouseholdIdAsync(householdId, cancellationToken);
-        if (previous != null)
-        {
-            await _db.Subscriptions
-                .Where(s => s.Id == previous.Id)
-                .ExecuteUpdateAsync(s => s
-                    .SetProperty(x => x.Status, SubscriptionStatus.Cancelled)
-                    .SetProperty(x => x.UpdatedAt, now), cancellationToken);
-
-            // Notify if downgrading from Pro to Free (Couple handled in LeaveCoupleHouseholdAsync)
-            if (previous.Plan == SubscriptionPlan.Pro && plan == SubscriptionPlan.Free)
-            {
-                var dedupKey = $"sub-expired:{householdId}:{previous.Id}";
-
-                if (!await _notificationRepository.ExistsByDeduplicationKeyAsync(dedupKey, cancellationToken))
-                {
-                    await _notificationRepository.AddAsync(new Notification
-                    {
-                        Id = Guid.NewGuid(),
-                        HouseholdId = householdId,
-                        Type = NotificationType.SubscriptionExpired,
-                        Message = "O seu plano Pro foi cancelado. Renove para manter acesso completo.",
-                        RedirectUrl = "/subscription",
-                        DeduplicationKey = dedupKey,
-                        CreatedAt = now
-                    }, cancellationToken);
-                }
-            }
-        }
-
-        // Don't create a subscription row for Free — absence of active = Free
-        if (plan == SubscriptionPlan.Free)
-            return;
-
-        await _subscriptionRepository.CreateAsync(new Subscription
-        {
-            Id = Guid.NewGuid(),
-            HouseholdId = householdId,
-            Plan = plan,
-            Status = SubscriptionStatus.Active,
-            StartedAt = now,
-            ExpiresAt = null,
-            CreatedAt = now
-        }, cancellationToken);
     }
 
     public async Task SyncStripeSubscriptionAsync(
