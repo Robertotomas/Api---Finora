@@ -58,11 +58,6 @@ public class SubscriptionController : ControllerBase
         return household?.Id;
     }
 
-    public record UpgradeSubscriptionRequest
-    {
-        public string Plan { get; init; } = string.Empty;
-    }
-
     public record CheckoutRequest
     {
         public string Plan { get; init; } = string.Empty;
@@ -169,32 +164,8 @@ public class SubscriptionController : ControllerBase
         });
     }
 
-    [HttpPut("upgrade")]
-    [ProducesResponseType(typeof(SubscriptionMeDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<SubscriptionMeDto>> Upgrade([FromBody] UpgradeSubscriptionRequest request, CancellationToken cancellationToken)
-    {
-        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
-        if (householdId == null)
-            return NotFound();
-
-        var value = request.Plan.Trim().ToLowerInvariant();
-        var plan = value switch
-        {
-            "free" => SubscriptionPlan.Free,
-            "pro" => SubscriptionPlan.Pro,
-            "couple" => SubscriptionPlan.Couple,
-            _ => (SubscriptionPlan?)null
-        };
-
-        if (plan == null)
-            return BadRequest(new { code = "INVALID_PLAN", message = "Plano inválido." });
-
-        await _subscriptionService.UpgradeAsync(householdId.Value, plan.Value, cancellationToken);
-
-        // Re-fetch updated data
-        return await GetMySubscription(cancellationToken);
-    }
+    // O antigo PUT /api/subscription/upgrade foi removido (auditoria de segurança, dez/2026): ativava Pro/Couple
+    // sem pagamento. Planos pagos só entram pelo Stripe (webhook assinado ou /sync); descer para Free = Portal.
 
     [HttpGet("plans")]
     [ProducesResponseType(typeof(PlansDto), StatusCodes.Status200OK)]

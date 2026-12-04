@@ -24,6 +24,12 @@ public interface IInvestmentRepository
     /// <summary>Todos os ProviderSymbol distintos em uso (para o job diário de preços).</summary>
     Task<IReadOnlyList<string>> GetDistinctProviderSymbolsAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Posições (de todos os agregados) com estes símbolos, com tracking — para completar nome/logo no refresh.</summary>
+    Task<IReadOnlyList<InvestmentHolding>> GetTrackedByProviderSymbolsAsync(IEnumerable<string> providerSymbols, CancellationToken cancellationToken = default);
+
+    /// <summary>Grava as alterações às entidades com tracking.</summary>
+    Task SaveChangesAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Movimentos de tesouraria (depósitos/levantamentos) do agregado.</summary>
     Task<IReadOnlyList<InvestmentDeposit>> GetDepositsByHouseholdIdAsync(Guid householdId, CancellationToken cancellationToken = default);
 

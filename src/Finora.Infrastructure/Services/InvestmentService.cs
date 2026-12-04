@@ -530,18 +530,20 @@ public class InvestmentService : IInvestmentService
     {
         try
         {
+            // Só códigos ISO-4217 válidos (o texto vem do cliente) e no máximo 10 moedas por pedido:
+            // cada moeda é um pedido externo + uma entrada na cache de câmbios.
             var valid = samples
-                .Where(x => !string.IsNullOrWhiteSpace(x.Currency)
-                    && !string.Equals(x.Currency, "EUR", StringComparison.OrdinalIgnoreCase)
-                    && x.Quantity > 0m && x.UnitPrice > 0m && x.AmountEur > 0m)
-                .Select(x => (Sample: x, Date: DateOnly.FromDateTime(ParseDateOnly(x.Date)), Ccy: x.Currency.Trim().ToUpperInvariant()))
+                .Where(x => x.Quantity > 0m && x.UnitPrice > 0m && x.AmountEur > 0m)
+                .Select(x => (Sample: x, Date: DateOnly.FromDateTime(ParseDateOnly(x.Date)), Ccy: FxRateService.NormalizeCurrency(x.Currency)))
+                .Where(x => x.Ccy != null && x.Ccy != "EUR")
+                .Select(x => (x.Sample, x.Date, Ccy: x.Ccy!))
                 .OrderByDescending(x => x.Date)
                 .Take(500) // limita o trabalho em extratos muito longos (as mais recentes chegam)
                 .ToList();
             if (valid.Count < FxFeeEstimator.MinSamples) return null;
 
             var percents = new List<decimal>();
-            foreach (var group in valid.GroupBy(x => x.Ccy))
+            foreach (var group in valid.GroupBy(x => x.Ccy).Take(10))
             {
                 var from = group.Min(x => x.Date);
                 var to = group.Max(x => x.Date);

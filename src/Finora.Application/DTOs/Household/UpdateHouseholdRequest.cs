@@ -5,8 +5,11 @@ namespace Finora.Application.DTOs.Household;
 
 public record UpdateHouseholdRequest
 {
-    [Required]
-    public HouseholdType Type { get; init; }
+    /// <summary>
+    /// Ignorado. Mantido só para compatibilidade com clientes que ainda o enviam: o tipo do agregado
+    /// é gerido pelo servidor (convites / sair do casal) e nunca é alterado por este pedido.
+    /// </summary>
+    public HouseholdType? Type { get; init; }
 
     [Required]
     [MaxLength(200)]

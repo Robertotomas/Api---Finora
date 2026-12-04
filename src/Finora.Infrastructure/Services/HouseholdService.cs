@@ -100,7 +100,8 @@ public class HouseholdService : IHouseholdService
         if (household == null)
             return null;
 
-        household.Type = request.Type;
+        // O tipo (Individual/Couple) é gerido só pelo servidor (aceitar convite / sair do casal);
+        // nunca vem do cliente — era um caminho para obter o plano Couple sem pagar.
         household.Name = request.Name.Trim();
         household.UpdatedAt = DateTime.UtcNow;
 

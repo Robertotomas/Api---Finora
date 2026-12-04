@@ -13,7 +13,6 @@ public interface ISubscriptionService
     Task<bool> CanAccessAssetsAsync(Guid householdId, CancellationToken cancellationToken = default);
     Task<bool> CanAccessInvestmentsAsync(Guid householdId, CancellationToken cancellationToken = default);
     Task<DateTime?> GetPaidPlanStartDateAsync(Guid householdId, CancellationToken cancellationToken = default);
-    Task UpgradeAsync(Guid householdId, SubscriptionPlan plan, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Reconcile the local active subscription with Stripe's truth (called from the webhook and the post-checkout sync).

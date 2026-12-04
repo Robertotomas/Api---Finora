@@ -178,18 +178,66 @@ public class TransactionService : ITransactionService
         transaction.DestinationAccountId = request.Type == TransactionType.Transfer ? request.DestinationAccountId : null;
         transaction.UpdatedAt = DateTime.UtcNow;
 
-        transaction.Splits.Clear();
-        foreach (var (uid, pct) in splitData)
-            transaction.Splits.Add(new TransactionSplit { TransactionId = transaction.Id, UserId = uid, Percentage = pct });
+        // Splits: atualizar no sítio (chave composta TransactionId+UserId — remover e voltar a
+        // adicionar a mesma chave no mesmo contexto é frágil no change tracker).
+        var newSplits = splitData.ToDictionary(s => s.UserId, s => s.Percentage);
+        foreach (var existingSplit in transaction.Splits.Where(s => !newSplits.ContainsKey(s.UserId)).ToList())
+            transaction.Splits.Remove(existingSplit);
+        foreach (var (uid, pct) in newSplits)
+        {
+            var existingSplit = transaction.Splits.FirstOrDefault(s => s.UserId == uid);
+            if (existingSplit != null)
+                existingSplit.Percentage = pct;
+            else
+                transaction.Splits.Add(new TransactionSplit { TransactionId = transaction.Id, UserId = uid, Percentage = pct });
+        }
 
-        await _transactionRepository.UpdateAsync(transaction, cancellationToken);
+        // Saldos: efeito líquido por conta (reverter o antigo + aplicar o novo). Cada conta é
+        // carregada UMA vez e já seguida pelo contexto — antes, reverter e aplicar carregavam
+        // duas instâncias da mesma conta sem tracking e o segundo Update rebentava
+        // ("another instance with the same key value is already being tracked"), depois de o
+        // movimento e a reversão já estarem gravados (saldo ficava errado).
+        var deltas = new Dictionary<Guid, decimal>();
+        void AddDelta(Guid accId, decimal delta) =>
+            deltas[accId] = deltas.TryGetValue(accId, out var cur) ? cur + delta : delta;
 
-        // Revert old balance effects
-        await RevertBalanceEffects(oldAccountId, oldType, oldAmount, oldDestAccountId, cancellationToken);
+        // Reverter o efeito antigo
+        if (oldType == TransactionType.Transfer)
+        {
+            AddDelta(oldAccountId, oldAmount);
+            if (oldDestAccountId.HasValue) AddDelta(oldDestAccountId.Value, -oldAmount);
+        }
+        else
+        {
+            AddDelta(oldAccountId, oldType == TransactionType.Income ? -oldAmount : oldAmount);
+        }
 
-        // Apply new balance effects
-        await ApplyBalanceEffects(request.AccountId, request.Type, request.Amount,
-            request.Type == TransactionType.Transfer ? request.DestinationAccountId : null, cancellationToken);
+        // Aplicar o efeito novo
+        if (request.Type == TransactionType.Transfer)
+        {
+            AddDelta(request.AccountId, -request.Amount);
+            AddDelta(request.DestinationAccountId!.Value, request.Amount);
+        }
+        else
+        {
+            AddDelta(request.AccountId, request.Type == TransactionType.Income ? request.Amount : -request.Amount);
+        }
+
+        var accountIds = deltas.Where(d => d.Value != 0).Select(d => d.Key).ToList();
+        if (accountIds.Count > 0)
+        {
+            var trackedAccounts = await _db.Accounts
+                .Where(a => accountIds.Contains(a.Id))
+                .ToListAsync(cancellationToken);
+            foreach (var acc in trackedAccounts)
+            {
+                acc.Balance += deltas[acc.Id];
+                acc.UpdatedAt = DateTime.UtcNow;
+            }
+        }
+
+        // Movimento + saldos numa só gravação (atómico).
+        await _db.SaveChangesAsync(cancellationToken);
 
         // Check budget notifications for affected months
         if (request.Type == TransactionType.Expense)
@@ -244,31 +292,6 @@ public class TransactionService : ITransactionService
             if (destAccount != null)
             {
                 destAccount.Balance -= amount;
-                await _accountRepository.UpdateAsync(destAccount, cancellationToken);
-            }
-        }
-    }
-
-    private async Task ApplyBalanceEffects(Guid accountId, TransactionType type, decimal amount, Guid? destAccountId, CancellationToken cancellationToken)
-    {
-        var sourceAccount = await _accountRepository.GetByIdAsync(accountId, cancellationToken);
-        if (sourceAccount != null)
-        {
-            if (type == TransactionType.Transfer)
-                sourceAccount.Balance -= amount;
-            else if (type == TransactionType.Income)
-                sourceAccount.Balance += amount;
-            else
-                sourceAccount.Balance -= amount;
-            await _accountRepository.UpdateAsync(sourceAccount, cancellationToken);
-        }
-
-        if (type == TransactionType.Transfer && destAccountId.HasValue)
-        {
-            var destAccount = await _accountRepository.GetByIdAsync(destAccountId.Value, cancellationToken);
-            if (destAccount != null)
-            {
-                destAccount.Balance += amount;
                 await _accountRepository.UpdateAsync(destAccount, cancellationToken);
             }
         }

@@ -305,7 +305,11 @@ public class MarketDataProvider : IMarketDataProvider
                 }
             }
 
-            return new MarketQuote(providerSymbol, price, currency, asOf, previousClose);
+            var longName = Str(meta, "longName");
+            if (string.IsNullOrWhiteSpace(longName)) longName = Str(meta, "shortName");
+
+            return new MarketQuote(providerSymbol, price, currency, asOf, previousClose,
+                string.IsNullOrWhiteSpace(longName) ? null : longName.Trim());
         }
         catch (Exception ex)
         {

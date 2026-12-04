@@ -40,7 +40,8 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(origins.ToArray())
             .AllowAnyHeader()
             .AllowAnyMethod()
-            .AllowCredentials();
+            .AllowCredentials()
+            .WithExposedHeaders("Retry-After"); // o browser só deixa o JS ler cabeçalhos expostos
     });
 });
 
@@ -57,34 +58,49 @@ builder.Services.AddHostedService<Finora.Api.Services.MonthlyReportGeneratorHost
 builder.Services.AddHostedService<Finora.Api.Services.NotificationGeneratorHostedService>();
 builder.Services.AddHostedService<Finora.Api.Services.MarketDataRefreshHostedService>();
 
-// Rate limiting
+// IP real do cliente atrás do proxy do Render: confia só no último salto de X-Forwarded-For
+// (o que o proxy acrescenta — entradas escritas pelo cliente ficam à esquerda e são ignoradas).
+// Sem isto todos os pedidos pareciam vir do IP do proxy e os limites "por IP" eram um balde único.
+builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor;
+    o.ForwardLimit = 1;
+    o.KnownNetworks.Clear();
+    o.KnownProxies.Clear();
+});
+
+static string ClientIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+static FixedWindowRateLimiterOptions PerMinute(int permits) => new()
+{
+    PermitLimit = permits,
+    Window = TimeSpan.FromMinutes(1)
+};
+
+// Rate limiting. Todas as políticas são PARTICIONADAS (por IP ou por utilizador): um cliente só gasta
+// o seu próprio orçamento. (AddFixedWindowLimiter("nome") criava um único balde para toda a gente —
+// bastavam 5 pedidos/min de um anónimo para bloquear o login a todos. Auditoria de segurança, dez/2026.)
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
-    // Global: 80 req/min per IP
+    // Global: 80 req/min por IP
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(ClientIp(ctx), _ => PerMinute(80)));
+
+    // Auth anónima (login/registo/reset/confirmação/reenvio): 5 req/min por IP
+    options.AddPolicy("auth", ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(ClientIp(ctx), _ => PerMinute(5)));
+
+    // Renovação da sessão: mais folgada (várias abas renovam ao mesmo tempo) e separada do login
+    options.AddPolicy("refresh", ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(ClientIp(ctx), _ => PerMinute(30)));
+
+    // Relatórios (gerar/atualizar PDF): 3 req/min por utilizador (por IP se não houver sessão)
+    options.AddPolicy("reports", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
-            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            _ => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 80,
-                Window = TimeSpan.FromMinutes(1)
-            }));
-
-    // Auth (login/register): 5 req/min per IP
-    options.AddFixedWindowLimiter("auth", o =>
-    {
-        o.PermitLimit = 5;
-        o.Window = TimeSpan.FromMinutes(1);
-    });
-
-    // Reports (generate/refresh): 3 req/min per IP
-    options.AddFixedWindowLimiter("reports", o =>
-    {
-        o.PermitLimit = 3;
-        o.Window = TimeSpan.FromMinutes(1);
-    });
+            ctx.User.FindFirst("sub")?.Value is { Length: > 0 } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
+            _ => PerMinute(3)));
 
     options.OnRejected = async (context, cancellationToken) =>
     {
@@ -95,13 +111,16 @@ builder.Services.AddRateLimiter(options =>
         context.HttpContext.Response.Headers.RetryAfter = retryAfter.ToString();
         await context.HttpContext.Response.WriteAsJsonAsync(new
         {
-            message = "Demasiados pedidos. Tenta novamente dentro de 1 minuto.",
+            message = "Demasiados pedidos. Tente novamente dentro de 1 minuto.",
             retryAfterSeconds = retryAfter
         }, cancellationToken);
     };
 });
 
 var app = builder.Build();
+
+// IP real do cliente (antes de tudo o que o usa: rate limiting)
+app.UseForwardedHeaders();
 
 // CORS must run first so preflight (OPTIONS) requests get proper headers
 app.UseCors();
@@ -113,8 +132,9 @@ app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Finora API 
 if (!app.Environment.IsDevelopment())
     app.UseHttpsRedirection();
 
-app.UseRateLimiter();
+// Autenticação ANTES do rate limiter, para a política "reports" conseguir particionar por utilizador.
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 app.MapControllers();
 

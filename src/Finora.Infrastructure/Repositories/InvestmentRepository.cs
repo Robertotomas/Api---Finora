@@ -86,6 +86,18 @@ public class InvestmentRepository : IInvestmentRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<InvestmentHolding>> GetTrackedByProviderSymbolsAsync(IEnumerable<string> providerSymbols, CancellationToken cancellationToken = default)
+    {
+        var symbols = providerSymbols.Distinct().ToList();
+        if (symbols.Count == 0) return Array.Empty<InvestmentHolding>();
+        return await _context.InvestmentHoldings
+            .Where(h => symbols.Contains(h.ProviderSymbol))
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task SaveChangesAsync(CancellationToken cancellationToken = default)
+        => _context.SaveChangesAsync(cancellationToken);
+
     public async Task<IReadOnlyList<InvestmentDeposit>> GetDepositsByHouseholdIdAsync(Guid householdId, CancellationToken cancellationToken = default)
     {
         return await _context.InvestmentDeposits

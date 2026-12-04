@@ -34,19 +34,12 @@ public class AccountsController : ControllerBase
         }
     }
 
-    private Guid? HouseholdIdFromClaim
-    {
-        get
-        {
-            var id = User.FindFirstValue("household_id");
-            return !string.IsNullOrEmpty(id) && Guid.TryParse(id, out var guid) ? guid : null;
-        }
-    }
 
     private async Task<Guid?> ResolveHouseholdIdAsync(CancellationToken cancellationToken)
     {
-        if (HouseholdIdFromClaim is { } id)
-            return id;
+        // O agregado resolve-se SEMPRE pela BD (nunca pelo claim household_id do JWT, que pode estar
+        // desatualizado até 60 min depois de sair de um casal — auditoria de segurança, dez/2026).
+
         if (UserId is not { } userId)
             return null;
         var household = await _householdService.GetOrCreateForUserAsync(userId, cancellationToken);

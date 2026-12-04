@@ -34,19 +34,12 @@ public class TransactionsController : ControllerBase
         }
     }
 
-    private Guid? HouseholdIdFromClaim
-    {
-        get
-        {
-            var id = User.FindFirstValue("household_id");
-            return !string.IsNullOrEmpty(id) && Guid.TryParse(id, out var guid) ? guid : null;
-        }
-    }
 
     private async Task<Guid?> ResolveHouseholdIdAsync(CancellationToken cancellationToken)
     {
-        if (HouseholdIdFromClaim is { } id)
-            return id;
+        // O agregado resolve-se SEMPRE pela BD (nunca pelo claim household_id do JWT, que pode estar
+        // desatualizado até 60 min depois de sair de um casal — auditoria de segurança, dez/2026).
+
         if (UserId is not { } userId)
             return null;
         var household = await _householdService.GetOrCreateForUserAsync(userId, cancellationToken);
@@ -195,6 +188,15 @@ public class TransactionsController : ControllerBase
         if (!await _subscriptionService.CanUseAccountForActivityAsync(existing.HouseholdId, existing.AccountId, cancellationToken)
             || !await _subscriptionService.CanUseAccountForActivityAsync(existing.HouseholdId, request.AccountId, cancellationToken))
             return StatusCode(StatusCodes.Status403Forbidden, new { code = "FREE_ACCOUNT_LOCKED", message = "No plano Free só pode alterar movimentos na conta principal." });
+
+        // Mudar o tipo ou o mês equivale a "acrescentar" um movimento a outro balde da quota Free
+        // (sem isto, editar movimentos antigos contornava o limite mensal — auditoria de segurança, dez/2026).
+        var movesBucket = request.Type != existing.Type
+            || request.Date.Year != existing.Date.Year
+            || request.Date.Month != existing.Date.Month;
+        if (movesBucket && !await _subscriptionService.CanAddTransactionAsync(
+                existing.HouseholdId, request.Type, request.Date.Year, request.Date.Month, cancellationToken))
+            return StatusCode(StatusCodes.Status403Forbidden, new { code = "PLAN_LIMIT", message = "No plano Free só pode ter 1 receita e 5 despesas por mês." });
 
         var transaction = await _transactionService.UpdateAsync(id, request, UserId.Value, cancellationToken);
         return transaction == null ? NotFound() : Ok(transaction);

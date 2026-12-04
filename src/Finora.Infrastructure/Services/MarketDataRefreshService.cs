@@ -1,5 +1,7 @@
 using Finora.Application.Interfaces;
 using Finora.Domain.Entities;
+using Finora.Infrastructure.Services.MarketData;
+using Microsoft.Extensions.Logging;
 
 namespace Finora.Infrastructure.Services;
 
@@ -8,15 +10,18 @@ public class MarketDataRefreshService : IMarketDataRefreshService
     private readonly IInvestmentRepository _investmentRepository;
     private readonly IInstrumentQuoteRepository _quoteRepository;
     private readonly IMarketDataProvider _provider;
+    private readonly ILogger<MarketDataRefreshService> _logger;
 
     public MarketDataRefreshService(
         IInvestmentRepository investmentRepository,
         IInstrumentQuoteRepository quoteRepository,
-        IMarketDataProvider provider)
+        IMarketDataProvider provider,
+        ILogger<MarketDataRefreshService> logger)
     {
         _investmentRepository = investmentRepository;
         _quoteRepository = quoteRepository;
         _provider = provider;
+        _logger = logger;
     }
 
     // Cooldown GLOBAL por símbolo: fora do job diário, só se vai ao Yahoo buscar cotações "velhas"
@@ -61,6 +66,40 @@ public class MarketDataRefreshService : IMarketDataRefreshService
             PreviousClose = q.PreviousClose
         }), cancellationToken);
 
+        // Best-effort: completar nomes curtos e o domínio do logo. Nunca falha o refresh.
+        try { await EnrichHoldingsAsync(quotes, cancellationToken); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Enriquecimento de nomes/logos das posições falhou"); }
+
         return quotes.Count;
+    }
+
+    /// <summary>
+    /// Completa o nome das posições com o nome completo do fornecedor quando o atual é só o ticker ou
+    /// uma abreviatura (regras em <see cref="InstrumentNaming"/>).
+    /// </summary>
+    private async Task EnrichHoldingsAsync(IReadOnlyList<MarketQuote> quotes, CancellationToken cancellationToken)
+    {
+        var bySymbol = quotes
+            .Where(q => !string.IsNullOrWhiteSpace(q.LongName))
+            .GroupBy(q => q.ProviderSymbol, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().LongName!, StringComparer.OrdinalIgnoreCase);
+        if (bySymbol.Count == 0) return;
+
+        var holdings = await _investmentRepository.GetTrackedByProviderSymbolsAsync(bySymbol.Keys, cancellationToken);
+        if (holdings.Count == 0) return;
+
+        var changed = false;
+        foreach (var h in holdings)
+        {
+            if (!bySymbol.TryGetValue(h.ProviderSymbol, out var longName)) continue;
+            var better = InstrumentNaming.ImprovedName(h.Name, h.Symbol, h.ProviderSymbol, h.Type, longName);
+            if (better != null) { h.Name = better; changed = true; }
+        }
+
+        // O LogoDomain NÃO é preenchido aqui de propósito: a pesquisa por nome do Logo.dev erra muito
+        // (testado nov/2026: "Advanced Micro Devices" → mdimembrane.com, "Sony Group" → sonygroup.in) e o
+        // domínio tem prioridade sobre o logo por ticker no frontend, que já acerta nas ações cotadas.
+
+        if (changed) await _investmentRepository.SaveChangesAsync(cancellationToken);
     }
 }
