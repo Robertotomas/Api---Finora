@@ -48,15 +48,14 @@ public class StripeService : IStripeService
         var priceId = await ResolvePriceIdAsync(plan, interval, cancellationToken);
         var appBase = _appOptions.PublicBaseUrl.TrimEnd('/');
 
-        // Já paga (ex.: Pro → Couple, ou mensal → anual)? Muda o preço da subscrição EXISTENTE em vez de
-        // abrir um Checkout novo — senão o Stripe criava uma 2.ª subscrição e a 1.ª continuava a cobrar.
+        // Já paga (ex.: Pro → Couple, ou mensal → anual)? Nunca abrir um Checkout novo (criava uma 2.ª
+        // subscrição e a 1.ª continuava a cobrar) e nunca mudar o preço "às escondidas": abre a página de
+        // CONFIRMAÇÃO do Stripe (Customer Portal, fluxo subscription_update_confirm), que mostra o plano
+        // novo e o valor proporcional a pagar hoje. Só muda depois de o utilizador confirmar lá; o plano
+        // local é atualizado pelo webhook customer.subscription.updated (+ sync no regresso).
         var existing = await FindLiveSubscriptionAsync(customerId, cancellationToken);
         if (existing != null)
-        {
-            await ChangeSubscriptionPriceAsync(existing, priceId, householdId, cancellationToken);
-            // Mesmo regresso do Checkout: a página faz sync e mostra o aviso de sucesso.
-            return $"{appBase}/subscription?checkout=success";
-        }
+            return await CreatePlanChangeConfirmUrlAsync(existing, customerId, priceId, appBase, cancellationToken);
 
         var options = new Stripe.Checkout.SessionCreateOptions
         {
@@ -168,28 +167,127 @@ public class StripeService : IStripeService
     }
 
     /// <summary>
-    /// Troca o preço (plano/intervalo) de uma subscrição existente. A diferença é faturada logo
-    /// (<c>always_invoice</c>: subir cobra o proporcional, descer gera crédito) e, com
-    /// <c>pending_if_incomplete</c>, a mudança só fica aplicada se esse pagamento passar.
-    /// O plano local é atualizado pelo webhook <c>customer.subscription.updated</c> (e pelo sync no regresso).
+    /// URL da página de confirmação do Stripe para trocar o plano/intervalo de uma subscrição existente.
+    /// O Stripe mostra o resumo (plano novo + valor proporcional de hoje, <c>always_invoice</c>) e só aplica
+    /// a mudança quando o utilizador confirma; depois volta a <c>/subscription?checkout=success</c>.
     /// </summary>
-    private async Task ChangeSubscriptionPriceAsync(StripeSubscription sub, string priceId, Guid householdId, CancellationToken cancellationToken)
+    private async Task<string> CreatePlanChangeConfirmUrlAsync(StripeSubscription sub, string customerId, string priceId, string appBase, CancellationToken cancellationToken)
     {
-        var item = sub.Items?.Data?.FirstOrDefault();
-        if (item == null)
-            throw new InvalidOperationException($"Subscrição {sub.Id} sem itens.");
+        var item = sub.Items?.Data?.FirstOrDefault()
+            ?? throw new InvalidOperationException($"Subscrição {sub.Id} sem itens.");
         if (item.Price?.Id == priceId)
-            return; // já está neste plano/intervalo
+            return $"{appBase}/subscription"; // já está neste plano/intervalo
 
-        await new Stripe.SubscriptionService().UpdateAsync(sub.Id, new SubscriptionUpdateOptions
+        var configurationId = await EnsurePlanChangePortalConfigurationAsync(cancellationToken);
+
+        var session = await new Stripe.BillingPortal.SessionService().CreateAsync(
+            new Stripe.BillingPortal.SessionCreateOptions
+            {
+                Customer = customerId,
+                Configuration = configurationId,
+                ReturnUrl = $"{appBase}/subscription",
+                FlowData = new Stripe.BillingPortal.SessionFlowDataOptions
+                {
+                    Type = "subscription_update_confirm",
+                    SubscriptionUpdateConfirm = new Stripe.BillingPortal.SessionFlowDataSubscriptionUpdateConfirmOptions
+                    {
+                        Subscription = sub.Id,
+                        Items = new List<Stripe.BillingPortal.SessionFlowDataSubscriptionUpdateConfirmItemOptions>
+                        {
+                            new() { Id = item.Id, Price = priceId, Quantity = 1 }
+                        }
+                    },
+                    AfterCompletion = new Stripe.BillingPortal.SessionFlowDataAfterCompletionOptions
+                    {
+                        Type = "redirect",
+                        Redirect = new Stripe.BillingPortal.SessionFlowDataAfterCompletionRedirectOptions
+                        {
+                            ReturnUrl = $"{appBase}/subscription?checkout=success"
+                        }
+                    }
+                }
+            }, null, cancellationToken);
+
+        return session.Url;
+    }
+
+    // Configuração do Customer Portal usada só no fluxo de mudança de plano: tem de listar os produtos
+    // e preços para onde se pode mudar. Os preços dependem dos montantes nas env vars, por isso a
+    // configuração é identificada por uma assinatura dos 4 price ids (muda a env → configuração nova).
+    private static string? _planChangeConfigId;
+    private static string? _planChangeConfigSignature;
+    private static readonly SemaphoreSlim PortalConfigLock = new(1, 1);
+
+    private async Task<string> EnsurePlanChangePortalConfigurationAsync(CancellationToken cancellationToken)
+    {
+        var priceIds = new List<string>
         {
-            Items = new List<SubscriptionItemOptions> { new() { Id = item.Id, Price = priceId } },
-            ProrationBehavior = "always_invoice",
-            PaymentBehavior = "pending_if_incomplete",
-            Metadata = new Dictionary<string, string> { ["householdId"] = householdId.ToString() }
-        }, null, cancellationToken);
+            await ResolvePriceIdAsync(SubscriptionPlan.Pro, BillingInterval.Monthly, cancellationToken),
+            await ResolvePriceIdAsync(SubscriptionPlan.Pro, BillingInterval.Annual, cancellationToken),
+            await ResolvePriceIdAsync(SubscriptionPlan.Couple, BillingInterval.Monthly, cancellationToken),
+            await ResolvePriceIdAsync(SubscriptionPlan.Couple, BillingInterval.Annual, cancellationToken)
+        };
+        var signature = string.Join(",", priceIds);
+        if (_planChangeConfigId != null && _planChangeConfigSignature == signature)
+            return _planChangeConfigId;
 
-        _logger.LogInformation("Stripe subscription {SubId} changed to price {PriceId} (household {HouseholdId})", sub.Id, priceId, householdId);
+        await PortalConfigLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_planChangeConfigId != null && _planChangeConfigSignature == signature)
+                return _planChangeConfigId;
+
+            var configService = new Stripe.BillingPortal.ConfigurationService();
+            // Metadata do Stripe: valores até 500 caracteres — guarda um hash curto da assinatura.
+            var sigHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(signature)))[..32];
+
+            var existing = await configService.ListAsync(new Stripe.BillingPortal.ConfigurationListOptions { Active = true, Limit = 100 }, null, cancellationToken);
+            var match = existing.Data.FirstOrDefault(c =>
+                c.Metadata != null && c.Metadata.TryGetValue("finora_plan_change", out var v) && v == sigHash);
+
+            if (match == null)
+            {
+                // Produto de cada preço (lido do próprio preço, para não depender de caches).
+                var products = new Dictionary<string, List<string>>();
+                foreach (var id in priceIds)
+                {
+                    var price = await new PriceService().GetAsync(id, null, null, cancellationToken);
+                    if (!products.TryGetValue(price.ProductId, out var list)) products[price.ProductId] = list = new List<string>();
+                    list.Add(id);
+                }
+
+                match = await configService.CreateAsync(new Stripe.BillingPortal.ConfigurationCreateOptions
+                {
+                    Features = new Stripe.BillingPortal.ConfigurationFeaturesOptions
+                    {
+                        SubscriptionUpdate = new Stripe.BillingPortal.ConfigurationFeaturesSubscriptionUpdateOptions
+                        {
+                            Enabled = true,
+                            DefaultAllowedUpdates = new List<string> { "price" },
+                            ProrationBehavior = "always_invoice",
+                            Products = products.Select(p => new Stripe.BillingPortal.ConfigurationFeaturesSubscriptionUpdateProductOptions
+                            {
+                                Product = p.Key,
+                                Prices = p.Value
+                            }).ToList()
+                        },
+                        SubscriptionCancel = new Stripe.BillingPortal.ConfigurationFeaturesSubscriptionCancelOptions { Enabled = true, Mode = "at_period_end" },
+                        PaymentMethodUpdate = new Stripe.BillingPortal.ConfigurationFeaturesPaymentMethodUpdateOptions { Enabled = true },
+                        InvoiceHistory = new Stripe.BillingPortal.ConfigurationFeaturesInvoiceHistoryOptions { Enabled = true }
+                    },
+                    Metadata = new Dictionary<string, string> { ["finora_plan_change"] = sigHash }
+                }, null, cancellationToken);
+                _logger.LogInformation("Stripe portal configuration {ConfigId} created for plan changes", match.Id);
+            }
+
+            _planChangeConfigId = match.Id;
+            _planChangeConfigSignature = signature;
+            return match.Id;
+        }
+        finally
+        {
+            PortalConfigLock.Release();
+        }
     }
 
     private async Task ApplySubscriptionStateAsync(StripeSubscription sub, bool isDeleted, CancellationToken cancellationToken)
