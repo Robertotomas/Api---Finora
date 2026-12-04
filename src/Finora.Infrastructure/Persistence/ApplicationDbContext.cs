@@ -143,6 +143,7 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<RecurringTransaction>(entity =>
         {
             entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.SeriesId);
             entity.Property(e => e.Type).HasConversion<int>();
             entity.Property(e => e.Category).HasConversion<int>();
             entity.Property(e => e.Amount).HasPrecision(18, 2);

@@ -145,6 +145,18 @@ public class RecurringTransactionsController : ControllerBase
         return updated == null ? NotFound() : Ok(updated);
     }
 
+    /// <summary>Histórico de valores: todas as versões da série desta recorrente (mais antiga primeiro).</summary>
+    [HttpGet("{id:guid}/history")]
+    [ProducesResponseType(typeof(IReadOnlyList<RecurringTransactionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<RecurringTransactionDto>>> GetHistory(Guid id, CancellationToken cancellationToken)
+    {
+        if (UserId == null)
+            return NotFound();
+        var history = await _recurringService.GetHistoryAsync(id, UserId.Value, cancellationToken);
+        return history.Count == 0 ? NotFound() : Ok(history);
+    }
+
     /// <summary>Remove recurring from a given month onward. It stays counted until (exclusive) that month.</summary>
     /// <param name="year">Year of the month from which to stop.</param>
     /// <param name="month">Month from which to stop (1-12).</param>

@@ -57,6 +57,69 @@ public class RecurringTransaction : BaseEntity
     /// <summary>When removed: first year (exclusive) when it no longer applies.</summary>
     public int? EndYear { get; set; }
 
+    /// <summary>
+    /// Série de versões: quando uma alteração "a partir de um mês" divide a recorrente, a versão
+    /// antiga termina nesse mês e nasce uma nova com o mesmo <c>SeriesId</c> (= Id da 1.ª versão).
+    /// Null = nunca foi dividida (a série é ela própria). Usado no "Histórico de valores".
+    /// </summary>
+    public Guid? SeriesId { get; set; }
+
+    /// <summary>Id da série a que esta versão pertence (o próprio Id se nunca foi dividida).</summary>
+    public Guid EffectiveSeriesId => SeriesId ?? Id;
+
+    /// <summary>
+    /// Pode ser dividida em (ano, mês)? Só se já tinha começado ANTES desse mês (há passado a
+    /// proteger) e ainda está ativa nele. Caso contrário a alteração aplica-se à linha toda.
+    /// </summary>
+    public bool CanSplitAt(int year, int month)
+    {
+        var startedBefore = StartYear < year || (StartYear == year && StartMonth < month);
+        return startedBefore && IsActiveInMonth(year, month);
+    }
+
+    /// <summary>
+    /// Divide em (ano, mês): esta versão passa a terminar nesse mês (fim exclusivo — os meses
+    /// anteriores ficam intactos) e devolve uma CÓPIA que começa nesse mês, com o fim original e o
+    /// mesmo <see cref="SeriesId"/>. O chamador aplica os valores novos à cópia.
+    /// Pré-condição: <see cref="CanSplitAt"/>.
+    /// </summary>
+    public RecurringTransaction SplitAt(int year, int month, DateTime nowUtc)
+    {
+        if (!CanSplitAt(year, month))
+            throw new InvalidOperationException("A recorrente não pode ser dividida neste mês.");
+
+        var series = EffectiveSeriesId;
+        var next = new RecurringTransaction
+        {
+            Id = Guid.NewGuid(),
+            SeriesId = series,
+            AccountId = AccountId,
+            HouseholdId = HouseholdId,
+            Type = Type,
+            Category = Category,
+            Amount = Amount,
+            Description = Description,
+            EntityType = EntityType,
+            EntityName = EntityName,
+            DestinationAccountId = DestinationAccountId,
+            ResponsibleUserId = ResponsibleUserId,
+            Frequency = Frequency,
+            AnnualMonth = AnnualMonth,
+            DayOfMonth = DayOfMonth,
+            StartYear = year,
+            StartMonth = month,
+            EndYear = EndYear,
+            EndMonth = EndMonth,
+            CreatedAt = nowUtc
+        };
+
+        SeriesId = series;
+        EndYear = year;
+        EndMonth = month;
+        UpdatedAt = nowUtc;
+        return next;
+    }
+
     /// <summary>Number of payments per year implied by the frequency (12 / 4 / 2 / 1).</summary>
     public int OccurrencesPerYear => Frequency switch
     {

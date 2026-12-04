@@ -170,28 +170,107 @@ public class RecurringTransactionService : IRecurringTransactionService
                 return null;
         }
 
+        var isTransfer = request.Type == Domain.Enums.TransactionType.Transfer;
         var frequency = (Domain.Enums.RecurringFrequency)request.Frequency;
+        var values = new RecurringValues(
+            AccountId: request.AccountId,
+            Type: request.Type,
+            Category: isTransfer ? Domain.Enums.TransactionCategory.Transfer : request.Category,
+            Amount: request.Amount,
+            DestinationAccountId: isTransfer ? request.DestinationAccountId : null,
+            ResponsibleUserId: await ResolveResponsibleUserAsync(request.ResponsibleUserId, request.Type, entity.HouseholdId, cancellationToken),
+            Frequency: frequency,
+            AnnualMonth: NormalizeAnnualMonth(frequency, request.AnnualMonth),
+            DayOfMonth: NormalizeDayOfMonth(request.DayOfMonth));
+        var description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
+        var entityType = isTransfer ? Domain.Enums.TransactionEntityType.Entity : request.EntityType;
+        var entityName = isTransfer || string.IsNullOrWhiteSpace(request.EntityName) ? null : request.EntityName.Trim();
+        var now = DateTime.UtcNow;
 
-        entity.AccountId = request.AccountId;
-        entity.Type = request.Type;
-        entity.Category = request.Type == Domain.Enums.TransactionType.Transfer ? Domain.Enums.TransactionCategory.Transfer : request.Category;
-        entity.Amount = request.Amount;
-        entity.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
-        entity.EntityType = request.Type == Domain.Enums.TransactionType.Transfer ? Domain.Enums.TransactionEntityType.Entity : request.EntityType;
-        entity.EntityName = request.Type == Domain.Enums.TransactionType.Transfer || string.IsNullOrWhiteSpace(request.EntityName) ? null : request.EntityName.Trim();
-        entity.DestinationAccountId = request.Type == Domain.Enums.TransactionType.Transfer ? request.DestinationAccountId : null;
-        entity.ResponsibleUserId = await ResolveResponsibleUserAsync(request.ResponsibleUserId, request.Type, entity.HouseholdId, cancellationToken);
-        entity.Frequency = frequency;
-        entity.AnnualMonth = NormalizeAnnualMonth(frequency, request.AnnualMonth);
-        entity.DayOfMonth = NormalizeDayOfMonth(request.DayOfMonth);
+        // Nome/entidade são "cosméticos": aplicam-se a todas as versões da série (não mexem em valores).
+        var series = await _repository.GetSeriesTrackedAsync(entity.HouseholdId, entity.EffectiveSeriesId, cancellationToken);
+        foreach (var v in series.Append(entity).DistinctBy(v => v.Id))
+        {
+            v.Description = description;
+            v.EntityType = entityType;
+            v.EntityName = entityName;
+            v.UpdatedAt = now;
+        }
+
+        // Alteração financeira "a partir de um mês": divide a recorrente nesse mês. Os meses anteriores
+        // ficam com os valores antigos; a versão nova (mesma série) começa no mês escolhido.
+        if (request.ApplyFromYear is int fromYear && request.ApplyFromMonth is int fromMonth
+            && HasFinancialChanges(entity, values)
+            && entity.CanSplitAt(fromYear, fromMonth))
+        {
+            var next = entity.SplitAt(fromYear, fromMonth, now);
+            ApplyValues(next, values);
+            await _repository.CreateAsync(next, cancellationToken); // grava também o fim da versão antiga
+            return ToDto(next);
+        }
+
+        // Caso contrário (sem "a partir de", só mudanças cosméticas, ou começou no próprio mês):
+        // altera esta versão em todos os seus meses, como antes.
+        ApplyValues(entity, values);
         // Non-monthly recorrentes contam desde o início do ano (igual ao comportamento das anuais);
-        // ao mudar de mensal → não-mensal, ajusta o mês de início.
-        if (frequency != Domain.Enums.RecurringFrequency.Monthly && entity.StartMonth != 1)
+        // ao mudar de mensal → não-mensal, ajusta o mês de início. NÃO em versões de uma série dividida:
+        // recuar o início sobrepunha-a à versão anterior (contava a dobrar).
+        if (frequency != Domain.Enums.RecurringFrequency.Monthly && entity.StartMonth != 1 && entity.SeriesId == null)
             entity.StartMonth = 1;
-        entity.UpdatedAt = DateTime.UtcNow;
 
         await _repository.UpdateAsync(entity, cancellationToken);
         return ToDto(entity);
+    }
+
+    /// <summary>Todas as versões da série desta recorrente (mais antiga primeiro) — "Histórico de valores".</summary>
+    public async Task<IReadOnlyList<RecurringTransactionDto>> GetHistoryAsync(Guid id, Guid userId, CancellationToken cancellationToken = default)
+    {
+        var entity = await _repository.GetByIdAsync(id, cancellationToken);
+        if (entity == null || !await UserBelongsToHouseholdAsync(userId, entity.HouseholdId, cancellationToken))
+            return Array.Empty<RecurringTransactionDto>();
+
+        var series = await _repository.GetSeriesTrackedAsync(entity.HouseholdId, entity.EffectiveSeriesId, cancellationToken);
+        return series
+            .OrderBy(v => v.StartYear).ThenBy(v => v.StartMonth)
+            .Select(ToDto)
+            .ToList();
+    }
+
+    /// <summary>Campos que mudam valores (o que conta em cada mês). Nome/entidade ficam de fora.</summary>
+    private sealed record RecurringValues(
+        Guid AccountId,
+        Domain.Enums.TransactionType Type,
+        Domain.Enums.TransactionCategory Category,
+        decimal Amount,
+        Guid? DestinationAccountId,
+        Guid? ResponsibleUserId,
+        Domain.Enums.RecurringFrequency Frequency,
+        int? AnnualMonth,
+        int? DayOfMonth);
+
+    private static bool HasFinancialChanges(RecurringTransaction e, RecurringValues v) =>
+        e.AccountId != v.AccountId
+        || e.Type != v.Type
+        || e.Category != v.Category
+        || e.Amount != v.Amount
+        || e.DestinationAccountId != v.DestinationAccountId
+        || e.ResponsibleUserId != v.ResponsibleUserId
+        || e.Frequency != v.Frequency
+        || e.AnnualMonth != v.AnnualMonth
+        || e.DayOfMonth != v.DayOfMonth;
+
+    private static void ApplyValues(RecurringTransaction e, RecurringValues v)
+    {
+        e.AccountId = v.AccountId;
+        e.Type = v.Type;
+        e.Category = v.Category;
+        e.Amount = v.Amount;
+        e.DestinationAccountId = v.DestinationAccountId;
+        e.ResponsibleUserId = v.ResponsibleUserId;
+        e.Frequency = v.Frequency;
+        e.AnnualMonth = v.AnnualMonth;
+        e.DayOfMonth = v.DayOfMonth;
+        e.UpdatedAt = DateTime.UtcNow;
     }
 
     public async Task<bool> RemoveFromMonthAsync(Guid id, int year, int month, Guid userId, CancellationToken cancellationToken = default)
@@ -262,7 +341,8 @@ public class RecurringTransactionService : IRecurringTransactionService
             StartMonth = r.StartMonth,
             StartYear = r.StartYear,
             EndMonth = r.EndMonth,
-            EndYear = r.EndYear
+            EndYear = r.EndYear,
+            SeriesId = r.EffectiveSeriesId
         };
     }
 }
