@@ -46,6 +46,7 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.Name).HasMaxLength(200);
             entity.Property(e => e.Type).HasConversion<int>();
             entity.Property(e => e.StripeCustomerId).HasMaxLength(255);
+            entity.Ignore(e => e.CustomName);
 
             entity.HasOne(e => e.PrimaryAccount)
                 .WithMany()

@@ -177,7 +177,7 @@ public class CoupleInvitationService : ICoupleInvitationService
         {
             Valid = true,
             InviterName = inviterName,
-            HouseholdName = inv.InviterHousehold?.Name ?? string.Empty,
+            HouseholdName = inv.InviterHousehold?.CustomName ?? string.Empty,
             InviteeEmailMasked = InviteTokenHelper.MaskEmail(inv.InviteeEmail)
         };
     }

@@ -101,7 +101,7 @@ public class AuthService : IAuthService
         {
             Id = Guid.NewGuid(),
             Type = HouseholdType.Individual,
-            Name = $"{request.FirstName.Trim()}'s Household",
+            Name = string.Empty, // por defeito: a app mostra os nomes dos membros
             CreatedAt = DateTime.UtcNow
         };
         await _householdRepository.CreateAsync(household, cancellationToken);

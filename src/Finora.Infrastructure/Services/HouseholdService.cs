@@ -78,7 +78,7 @@ public class HouseholdService : IHouseholdService
         {
             Id = Guid.NewGuid(),
             Type = HouseholdType.Individual,
-            Name = $"{user.FirstName}'s Household",
+            Name = string.Empty, // por defeito: a app mostra os nomes dos membros
             CreatedAt = DateTime.UtcNow
         };
         await _householdRepository.CreateAsync(newHousehold, cancellationToken);
@@ -173,7 +173,7 @@ public class HouseholdService : IHouseholdService
                 {
                     Id = Guid.NewGuid(),
                     Type = HouseholdType.Individual,
-                    Name = $"{user.FirstName}'s Household",
+                    Name = string.Empty, // por defeito: a app mostra os nomes dos membros
                     CreatedAt = now
                 };
                 _db.Households.Add(newHousehold);
@@ -383,7 +383,7 @@ public class HouseholdService : IHouseholdService
         {
             Id = household.Id,
             Type = household.Type,
-            Name = household.Name,
+            Name = household.CustomName,
             CurrentPlan = (plan ?? SubscriptionPlan.Free).ToString(),
             PrimaryAccountId = household.PrimaryAccountId,
             PartnerLeftNoticeAtUtc = household.PartnerLeftNoticeAtUtc

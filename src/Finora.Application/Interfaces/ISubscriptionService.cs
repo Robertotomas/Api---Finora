@@ -22,6 +22,7 @@ public interface ISubscriptionService
     /// <summary>
     /// Reconcile the local active subscription with Stripe's truth (called from the webhook and the post-checkout sync).
     /// Idempotent: re-applying the same Stripe state is a no-op. A non-active status (or Free) cancels the local row.
+    /// When a Couple plan ends (or becomes Pro) the invited partner is moved to their own, empty household.
     /// </summary>
     Task SyncStripeSubscriptionAsync(
         Guid householdId,
@@ -29,6 +30,9 @@ public interface ISubscriptionService
         SubscriptionStatus status,
         string? stripeSubscriptionId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Couple cancelado no fim do período: avisa o parceiro, com antecedência, de que vai perder o acesso (uma vez).</summary>
+    Task WarnCoupleEndingAsync(Guid householdId, string stripeSubscriptionId, DateTime endsAtUtc, CancellationToken cancellationToken = default);
 
     /// <summary>Free plan with 2+ accounts: whether a primary must be chosen, and the current primary if any.</summary>
     Task<(bool FreeMultiAccount, bool NeedsPrimarySelection, Guid? PrimaryAccountId)> GetFreeMultiAccountStateAsync(

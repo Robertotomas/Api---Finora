@@ -172,6 +172,8 @@ public class SubscriptionService : ISubscriptionService
 
                 if (active.Plan != SubscriptionPlan.Free)
                     await NotifyPaidPlanCancelledAsync(householdId, active, now, cancellationToken);
+                if (active.Plan == SubscriptionPlan.Couple)
+                    await SeparatePartnerAsync(householdId, now, cancellationToken);
             }
             await tx.CommitAsync(cancellationToken);
             return;
@@ -205,12 +207,80 @@ public class SubscriptionService : ISubscriptionService
             StripeSubscriptionId = stripeSubscriptionId,
             CreatedAt = now
         }, cancellationToken);
+        if (active?.Plan == SubscriptionPlan.Couple)
+            await SeparatePartnerAsync(householdId, now, cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
         // Confirmation email — only fires here, when the plan actually becomes a new paid plan
         // (idempotent re-syncs of the same plan return earlier without reaching this branch).
         await SendSubscriptionConfirmationAsync(householdId, plan, cancellationToken);
     }
+
+    /// <summary>
+    /// O Couple terminou (cancelado, por pagar ou trocado por Pro): partilhar um agregado é o que esse plano paga,
+    /// por isso o parceiro convidado passa para um agregado próprio e vazio, em Free. O histórico fica com quem
+    /// paga — igual a quando o convidado sai por iniciativa própria.
+    /// </summary>
+    private async Task SeparatePartnerAsync(Guid householdId, DateTime now, CancellationToken cancellationToken)
+    {
+        await _db.CoupleInvitations
+            .Where(i => i.InviterHouseholdId == householdId && i.Status == CoupleInvitationStatus.Pending)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(i => i.Status, CoupleInvitationStatus.Revoked)
+                .SetProperty(i => i.UpdatedAt, now), cancellationToken);
+
+        var household = await _db.Households.FirstOrDefaultAsync(h => h.Id == householdId, cancellationToken);
+        if (household == null) return;
+        household.Type = HouseholdType.Individual;
+        household.UpdatedAt = now;
+
+        var members = await _db.Users
+            .Where(u => u.HouseholdId == householdId)
+            .OrderBy(u => u.IsCoupleGuest).ThenBy(u => u.CreatedAt)
+            .ToListAsync(cancellationToken);
+        if (members.Count >= 2)
+        {
+            var payer = members[0];
+            foreach (var partner in members.Skip(1))
+            {
+                var own = new Household { Id = Guid.NewGuid(), Type = HouseholdType.Individual, CreatedAt = now };
+                _db.Households.Add(own);
+                partner.HouseholdId = own.Id;
+                partner.IsCoupleGuest = false;
+                partner.UpdatedAt = now;
+
+                AddCoupleNotice(own.Id, partner.Id, $"O plano Couple terminou. Tem agora um agregado só seu, no plano Free; o histórico partilhado ficou com {payer.FirstName}.", $"couple-ended:{partner.Id}:{now.Ticks}", now);
+                AddCoupleNotice(householdId, payer.Id, $"O plano Couple terminou e {partner.FirstName} deixou de ter acesso a este agregado.", $"couple-ended:{payer.Id}:{now.Ticks}", now);
+            }
+        }
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task WarnCoupleEndingAsync(Guid householdId, string stripeSubscriptionId, DateTime endsAtUtc, CancellationToken cancellationToken = default)
+    {
+        var partner = await _db.Users.AsNoTracking()
+            .FirstOrDefaultAsync(u => u.HouseholdId == householdId && u.IsCoupleGuest, cancellationToken);
+        if (partner == null) return;
+
+        var dedupKey = $"couple-ending:{stripeSubscriptionId}:{endsAtUtc:yyyyMMdd}";
+        if (await _notificationRepository.ExistsByDeduplicationKeyAsync(dedupKey, cancellationToken)) return;
+
+        AddCoupleNotice(householdId, partner.Id, $"O plano Couple termina a {endsAtUtc:dd/MM/yyyy}. Nesse dia deixa de ter acesso a este agregado e passa a ter um só seu, no plano Free.", dedupKey, DateTime.UtcNow);
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    private void AddCoupleNotice(Guid householdId, Guid userId, string message, string dedupKey, DateTime now) =>
+        _db.Notifications.Add(new Notification
+        {
+            Id = Guid.NewGuid(),
+            HouseholdId = householdId,
+            UserId = userId,
+            Type = NotificationType.SubscriptionExpired,
+            Message = message,
+            RedirectUrl = "/household",
+            DeduplicationKey = dedupKey,
+            CreatedAt = now
+        });
 
     private Task CancelActiveRowsAsync(Guid householdId, Guid? exceptId, DateTime now, CancellationToken cancellationToken) =>
         _db.Subscriptions

@@ -249,6 +249,9 @@ public class StripeService : IStripeService
 
         await _subscriptionService.SyncStripeSubscriptionAsync(
             householdId, plan.Value, SubscriptionStatus.Active, live.Id, cancellationToken);
+
+        if (plan == SubscriptionPlan.Couple && (live.CancelAtPeriodEnd || live.CancelAt != null))
+            await _subscriptionService.WarnCoupleEndingAsync(householdId, live.Id, live.CancelAt ?? live.CurrentPeriodEnd, cancellationToken);
     }
 
     /// <summary>Todas as subscrições do cliente exceto as canceladas (o que o Stripe devolve sem filtro).</summary>
