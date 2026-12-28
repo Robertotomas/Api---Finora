@@ -158,21 +158,12 @@ public class HouseholdService : IHouseholdService
                 inv.UpdatedAt = now;
             }
 
-            var subs = await _db.Subscriptions
-                .Where(s => s.HouseholdId == household.Id && s.Status == SubscriptionStatus.Active)
-                .ToListAsync(cancellationToken);
-            var cancelledSubId = subs.FirstOrDefault()?.Id;
-            foreach (var sub in subs)
-            {
-                sub.Status = SubscriptionStatus.Cancelled;
-                sub.UpdatedAt = now;
-            }
-
             household.Type = HouseholdType.Individual;
             household.UpdatedAt = now;
 
             var oldHouseholdId = household.Id;
             var partner = members.FirstOrDefault(m => m.Id != userId);
+            var payerLeft = false;
 
             if (members.Count >= 2)
             {
@@ -186,6 +177,33 @@ public class HouseholdService : IHouseholdService
                     CreatedAt = now
                 };
                 _db.Households.Add(newHousehold);
+
+                // A subscrição é de quem a paga (quem convidou) e não é cancelada. Se sair o convidado, fica
+                // tudo onde está; se sair quem paga, leva o plano e o cliente do Stripe (cartão e faturas).
+                payerLeft = !user.IsCoupleGuest;
+                if (payerLeft)
+                {
+                    foreach (var sub in await _db.Subscriptions
+                        .Where(x => x.HouseholdId == household.Id && x.Status == SubscriptionStatus.Active && x.Plan != SubscriptionPlan.Free)
+                        .ToListAsync(cancellationToken))
+                    {
+                        // Linha nova (e não mover a antiga): StartedAt antigo geraria relatórios de meses vazios.
+                        sub.Status = SubscriptionStatus.Cancelled;
+                        sub.UpdatedAt = now;
+                        _db.Subscriptions.Add(new Subscription
+                        {
+                            Id = Guid.NewGuid(),
+                            HouseholdId = newHousehold.Id,
+                            Plan = sub.Plan,
+                            Status = SubscriptionStatus.Active,
+                            StartedAt = now,
+                            StripeSubscriptionId = sub.StripeSubscriptionId,
+                            CreatedAt = now
+                        });
+                    }
+                    newHousehold.StripeCustomerId = household.StripeCustomerId;
+                    household.StripeCustomerId = null;
+                }
                 user.HouseholdId = newHousehold.Id;
                 user.UpdatedAt = now;
             }
@@ -194,53 +212,26 @@ public class HouseholdService : IHouseholdService
                 user.UpdatedAt = now;
             }
 
+            // Já não há casal: sem isto, um antigo convidado que depois convidasse alguém continuava "convidado".
+            foreach (var member in members)
+                member.IsCoupleGuest = false;
+
             await _db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
 
-            // Notify both members after couple split
-            var dedupBase = $"couple-cancelled:{oldHouseholdId}:{cancelledSubId ?? Guid.Empty}";
-
-            // Notify the partner who stayed in the old household
             if (partner != null)
             {
-                var dedupKey = $"{dedupBase}:{partner.Id}";
-                if (!await _notificationRepository.ExistsByDeduplicationKeyAsync(dedupKey, cancellationToken))
-                {
-                    var leaverName = $"{user.FirstName} {user.LastName}".Trim();
-                    if (string.IsNullOrEmpty(leaverName)) leaverName = user.Email;
+                var leaverName = $"{user.FirstName} {user.LastName}".Trim();
+                if (string.IsNullOrEmpty(leaverName)) leaverName = user.Email;
 
-                    await _notificationRepository.AddAsync(new Notification
-                    {
-                        Id = Guid.NewGuid(),
-                        HouseholdId = oldHouseholdId,
-                        UserId = partner.Id,
-                        Type = NotificationType.SubscriptionExpired,
-                        Message = $"{leaverName} saiu do agregado. O plano Couple foi cancelado.",
-                        RedirectUrl = "/subscription",
-                        DeduplicationKey = dedupKey,
-                        CreatedAt = now
-                    }, cancellationToken);
-                }
+                await NotifySplitAsync(oldHouseholdId, partner.Id, payerLeft
+                    ? $"{leaverName} saiu do agregado e levou a subscrição. Este agregado passou ao plano Free."
+                    : $"{leaverName} saiu do agregado. A sua subscrição continua ativa.", now, cancellationToken);
             }
 
-            // Notify the user who left (now in their new household)
-            {
-                var dedupKey = $"{dedupBase}:{userId}";
-                if (!await _notificationRepository.ExistsByDeduplicationKeyAsync(dedupKey, cancellationToken))
-                {
-                    await _notificationRepository.AddAsync(new Notification
-                    {
-                        Id = Guid.NewGuid(),
-                        HouseholdId = user.HouseholdId!.Value,
-                        UserId = userId,
-                        Type = NotificationType.SubscriptionExpired,
-                        Message = "Saíste do agregado. O plano Couple foi cancelado.",
-                        RedirectUrl = "/subscription",
-                        DeduplicationKey = dedupKey,
-                        CreatedAt = now
-                    }, cancellationToken);
-                }
-            }
+            await NotifySplitAsync(user.HouseholdId!.Value, userId, payerLeft
+                ? "Saiu do agregado. A sua subscrição continua ativa no seu novo agregado."
+                : "Saiu do agregado. O seu novo agregado está no plano Free.", now, cancellationToken);
         }
         catch
         {
@@ -248,6 +239,19 @@ public class HouseholdService : IHouseholdService
             throw;
         }
     }
+
+    private Task NotifySplitAsync(Guid householdId, Guid userId, string message, DateTime now, CancellationToken cancellationToken) =>
+        _notificationRepository.AddAsync(new Notification
+        {
+            Id = Guid.NewGuid(),
+            HouseholdId = householdId,
+            UserId = userId,
+            Type = NotificationType.SubscriptionExpired,
+            Message = message,
+            RedirectUrl = "/subscription",
+            DeduplicationKey = $"couple-split:{userId}:{now.Ticks}",
+            CreatedAt = now
+        }, cancellationToken);
 
     public async Task<HouseholdDto?> DismissPartnerLeftNoticeAsync(Guid userId, CancellationToken cancellationToken = default)
     {

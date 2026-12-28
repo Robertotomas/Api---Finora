@@ -8,6 +8,7 @@ using Finora.Application.Interfaces;
 using Finora.Application.Options;
 using Finora.Domain.Entities;
 using Finora.Domain.Enums;
+using Finora.Domain.Localization;
 using Finora.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -67,7 +68,7 @@ public class AuthService : IAuthService
                 throw new InvalidOperationException("Convite inválido ou expirado.");
 
             if (await _userRepository.ExistsByEmailAsync(emailNorm, cancellationToken))
-                throw new InvalidOperationException("User with this email already exists.");
+                throw new InvalidOperationException("Já existe uma conta com este email.");
 
             var invitedUser = new User
             {
@@ -78,6 +79,7 @@ public class AuthService : IAuthService
                 LastName = request.LastName.Trim(),
                 Gender = request.Gender,
                 TimeZoneId = NormalizeTimeZone(request.TimeZoneId),
+                Language = Texts.Current,
                 HouseholdId = ctx.TargetHouseholdId,
                 IsCoupleGuest = true,
                 CoupleJoinDataMigrated = null,
@@ -93,7 +95,7 @@ public class AuthService : IAuthService
         }
 
         if (await _userRepository.ExistsByEmailAsync(request.Email, cancellationToken))
-            throw new InvalidOperationException("User with this email already exists.");
+            throw new InvalidOperationException("Já existe uma conta com este email.");
 
         var household = new Household
         {
@@ -124,6 +126,7 @@ public class AuthService : IAuthService
             LastName = request.LastName.Trim(),
             Gender = request.Gender,
             TimeZoneId = NormalizeTimeZone(request.TimeZoneId),
+            Language = Texts.Current,
             HouseholdId = household.Id,
             // Registo normal: só pode entrar depois de confirmar o email.
             EmailConfirmed = false,
@@ -272,8 +275,9 @@ public class AuthService : IAuthService
 
         var baseUrl = _appOptions.PublicBaseUrl.TrimEnd('/');
         var resetUrl = $"{baseUrl}/reset-password?token={Uri.EscapeDataString(rawToken)}";
+        var language = user.Language;
         await QueueEmailAsync("email de recuperação de password",
-            (email, ct) => email.SendPasswordResetLinkAsync(emailNorm, resetUrl, ct), cancellationToken);
+            (email, ct) => email.SendPasswordResetLinkAsync(emailNorm, resetUrl, language, ct), cancellationToken);
     }
 
     public async Task ResetPasswordAsync(string rawToken, string newPassword, CancellationToken cancellationToken = default)
@@ -372,8 +376,9 @@ public class AuthService : IAuthService
         var baseUrl = _appOptions.PublicBaseUrl.TrimEnd('/');
         var confirmUrl = $"{baseUrl}/confirm-email?token={Uri.EscapeDataString(rawToken)}";
         var toEmail = user.Email;
+        var language = user.Language;
         await QueueEmailAsync("email de confirmação de conta",
-            (email, ct) => email.SendEmailConfirmationLinkAsync(toEmail, confirmUrl, ct), cancellationToken);
+            (email, ct) => email.SendEmailConfirmationLinkAsync(toEmail, confirmUrl, language, ct), cancellationToken);
     }
 
     /// <summary>Envia o email em segundo plano; se a fila não aceitar (cheia/a encerrar), envia já.</summary>
@@ -403,6 +408,13 @@ public class AuthService : IAuthService
         return MapToDto(user);
     }
 
+    public Task SetLanguageAsync(Guid userId, string language, CancellationToken cancellationToken = default) =>
+        _dbContext.Users
+            .Where(u => u.Id == userId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(u => u.Language, Texts.Normalize(language))
+                .SetProperty(u => u.UpdatedAt, DateTime.UtcNow), cancellationToken);
+
     private static UserDto MapToDto(User user) => new()
     {
         Id = user.Id,
@@ -412,6 +424,7 @@ public class AuthService : IAuthService
         Gender = user.Gender,
         HouseholdId = user.HouseholdId,
         TimeZoneId = user.TimeZoneId,
+        Language = user.Language,
         IsCoupleGuest = user.IsCoupleGuest,
         CoupleJoinDataMigrated = user.CoupleJoinDataMigrated,
         EmailConfirmed = user.EmailConfirmed

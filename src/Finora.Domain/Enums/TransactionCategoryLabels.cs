@@ -1,4 +1,5 @@
 using System.Globalization;
+using Finora.Domain.Localization;
 using System.Text;
 
 namespace Finora.Domain.Enums;
@@ -70,7 +71,7 @@ public static class TransactionCategoryLabels
         };
 
     /// <summary>
-    /// Devolve as categorias cujo rótulo contém o termo pesquisado
+    /// Devolve as categorias cujo rótulo (no idioma do pedido) contém o termo pesquisado
     /// (sem distinção de maiúsculas nem de acentos). Vazio se nada bater.
     /// </summary>
     public static IReadOnlyList<TransactionCategory> MatchByQuery(string query)
@@ -80,7 +81,7 @@ public static class TransactionCategoryLabels
             return [];
 
         return Labels
-            .Where(kvp => Normalize(kvp.Value).Contains(needle))
+            .Where(kvp => Normalize(Texts.T(kvp.Value)).Contains(needle))
             .Select(kvp => kvp.Key)
             .ToList();
     }

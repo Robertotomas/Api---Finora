@@ -1,6 +1,7 @@
 using Finora.Application.DTOs.Dashboard;
 using Finora.Application.Interfaces;
 using Finora.Domain.Enums;
+using Finora.Domain.Localization;
 
 namespace Finora.Infrastructure.Services;
 
@@ -294,7 +295,7 @@ public class DashboardService : IDashboardService
             {
                 Year = x.Year,
                 Month = x.Month,
-                Label = $"{monthNames[m]} {x.Year}",
+                Label = $"{Texts.T(monthNames[m])} {x.Year}",
                 Income = x.Income,
                 Expenses = x.Expenses
             };
@@ -302,7 +303,7 @@ public class DashboardService : IDashboardService
     }
 
     private static string GetCategoryName(TransactionCategory category) =>
-        TransactionCategoryLabels.Labels.TryGetValue(category, out var name) ? name : "Outro";
+        TransactionCategoryLabels.Labels.TryGetValue(category, out var name) ? Texts.T(name) : Texts.T("Outro");
 
     private async Task<IReadOnlyList<AccountBalanceAtDate>> MergeRecurringIntoAccountBalancesAsync(
         Guid householdId,

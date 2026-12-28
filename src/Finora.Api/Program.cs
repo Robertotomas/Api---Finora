@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using Finora.Api.Extensions;
 using Finora.Api.Middleware;
+using Finora.Domain.Localization;
 using Finora.Infrastructure.Persistence;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
@@ -45,7 +46,7 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddControllers()
+builder.Services.AddControllers(options => options.Filters.Add<LocalizeMessagesFilter>())
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
@@ -109,6 +110,12 @@ builder.Services.AddRateLimiter(options =>
             UserSub(ctx) is { } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
             _ => PerMinute(3)));
 
+    // Pagamentos (checkout/portal/sync): cada pedido fala com a API do Stripe — 10 req/min por utilizador
+    options.AddPolicy("billing", ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            UserSub(ctx) is { } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
+            _ => PerMinute(10)));
+
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.ContentType = "application/json";
@@ -118,7 +125,7 @@ builder.Services.AddRateLimiter(options =>
         context.HttpContext.Response.Headers.RetryAfter = retryAfter.ToString();
         await context.HttpContext.Response.WriteAsJsonAsync(new
         {
-            message = "Demasiados pedidos. Tente novamente dentro de 1 minuto.",
+            message = Texts.T("Demasiados pedidos. Tente novamente dentro de 1 minuto."),
             retryAfterSeconds = retryAfter
         }, cancellationToken);
     };
@@ -131,6 +138,7 @@ app.UseForwardedHeaders();
 
 // CORS must run first so preflight (OPTIONS) requests get proper headers
 app.UseCors();
+app.UseMiddleware<RequestLanguageMiddleware>(); // antes de quem escreve mensagens (erros, rate limit)
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 app.UseSwagger();

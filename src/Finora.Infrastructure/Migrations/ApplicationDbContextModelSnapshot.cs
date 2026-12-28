@@ -1083,6 +1083,13 @@ namespace Finora.Infrastructure.Migrations
                     b.Property<bool>("IsCoupleGuest")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(5)
+                        .HasColumnType("character varying(5)")
+                        .HasDefaultValue("pt");
+
                     b.Property<string>("LastName")
                         .IsRequired()
                         .HasMaxLength(100)

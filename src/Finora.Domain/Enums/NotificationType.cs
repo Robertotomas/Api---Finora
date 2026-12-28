@@ -6,5 +6,6 @@ public enum NotificationType
     MonthClose = 1,
     MonthlyPlanReminder = 2,
     CoupleInviteAccepted = 3,
-    SubscriptionExpired = 4
+    SubscriptionExpired = 4,
+    CoupleInviteReminder = 5
 }

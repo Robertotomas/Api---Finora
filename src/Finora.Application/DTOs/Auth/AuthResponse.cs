@@ -20,6 +20,7 @@ public record UserDto
     public Gender? Gender { get; init; }
     public Guid? HouseholdId { get; init; }
     public string? TimeZoneId { get; init; }
+    public string Language { get; init; } = "pt";
     public bool IsCoupleGuest { get; init; }
     public bool? CoupleJoinDataMigrated { get; init; }
     public bool EmailConfirmed { get; init; }

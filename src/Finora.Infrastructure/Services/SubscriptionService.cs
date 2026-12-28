@@ -55,6 +55,24 @@ public class SubscriptionService : ISubscriptionService
         return active?.Plan ?? SubscriptionPlan.Free;
     }
 
+    public async Task SendWithdrawalConfirmationAsync(Guid userId, SubscriptionPlan plan, long amountCents, string currency, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var user = await _db.Users.AsNoTracking().FirstAsync(u => u.Id == userId, cancellationToken);
+            await _emailService.SendWithdrawalConfirmationAsync(
+                user.Email, plan.ToString(), amountCents / 100m, currency.ToUpperInvariant(), user.Language, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            // O reembolso já foi feito; a falha do email não o pode desfazer nem parecer um erro.
+            _logger.LogError(ex, "Falha ao enviar a confirmação de desistência ao utilizador {UserId}", userId);
+        }
+    }
+
+    public async Task<bool> CanManageBillingAsync(Guid userId, CancellationToken cancellationToken = default) =>
+        !await _db.Users.AnyAsync(u => u.Id == userId && u.IsCoupleGuest, cancellationToken);
+
     public async Task<bool> CanAddAccountAsync(Guid householdId, CancellationToken cancellationToken = default)
     {
         var plan = await GetActivePlanAsync(householdId, cancellationToken);
@@ -136,6 +154,13 @@ public class SubscriptionService : ISubscriptionService
         CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
+
+        // Webhooks e /sync chegam ao mesmo tempo ao concluir um pagamento. O lock por agregado (na BD, serve
+        // para várias instâncias) evita duas linhas ativas — a que sobrasse mantinha o plano depois de cancelar.
+        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({householdId.ToString()}, 0))", cancellationToken);
+
         var active = await _subscriptionRepository.GetActiveByHouseholdIdAsync(householdId, cancellationToken);
 
         // Cancellation / downgrade to Free: close the active row (absence of active = Free).
@@ -143,15 +168,12 @@ public class SubscriptionService : ISubscriptionService
         {
             if (active != null)
             {
-                await _db.Subscriptions
-                    .Where(s => s.Id == active.Id)
-                    .ExecuteUpdateAsync(s => s
-                        .SetProperty(x => x.Status, SubscriptionStatus.Cancelled)
-                        .SetProperty(x => x.UpdatedAt, now), cancellationToken);
+                await CancelActiveRowsAsync(householdId, exceptId: null, now, cancellationToken);
 
                 if (active.Plan != SubscriptionPlan.Free)
                     await NotifyPaidPlanCancelledAsync(householdId, active, now, cancellationToken);
             }
+            await tx.CommitAsync(cancellationToken);
             return;
         }
 
@@ -164,18 +186,13 @@ public class SubscriptionService : ISubscriptionService
                     .SetProperty(x => x.Status, SubscriptionStatus.Active)
                     .SetProperty(x => x.StripeSubscriptionId, stripeSubscriptionId)
                     .SetProperty(x => x.UpdatedAt, now), cancellationToken);
+            await CancelActiveRowsAsync(householdId, exceptId: active.Id, now, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
             return;
         }
 
         // New (or different) paid plan: cancel any previous active row and create a fresh one.
-        if (active != null)
-        {
-            await _db.Subscriptions
-                .Where(s => s.Id == active.Id)
-                .ExecuteUpdateAsync(s => s
-                    .SetProperty(x => x.Status, SubscriptionStatus.Cancelled)
-                    .SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        }
+        await CancelActiveRowsAsync(householdId, exceptId: null, now, cancellationToken);
 
         await _subscriptionRepository.CreateAsync(new Subscription
         {
@@ -188,28 +205,36 @@ public class SubscriptionService : ISubscriptionService
             StripeSubscriptionId = stripeSubscriptionId,
             CreatedAt = now
         }, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         // Confirmation email — only fires here, when the plan actually becomes a new paid plan
         // (idempotent re-syncs of the same plan return earlier without reaching this branch).
         await SendSubscriptionConfirmationAsync(householdId, plan, cancellationToken);
     }
 
+    private Task CancelActiveRowsAsync(Guid householdId, Guid? exceptId, DateTime now, CancellationToken cancellationToken) =>
+        _db.Subscriptions
+            .Where(s => s.HouseholdId == householdId && s.Status == SubscriptionStatus.Active && s.Id != exceptId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Status, SubscriptionStatus.Cancelled)
+                .SetProperty(x => x.UpdatedAt, now), cancellationToken);
+
     private async Task SendSubscriptionConfirmationAsync(Guid householdId, SubscriptionPlan plan, CancellationToken cancellationToken)
     {
         try
         {
-            var email = await _db.Users
+            var user = await _db.Users
                 .AsNoTracking()
                 .Where(u => u.HouseholdId == householdId)
-                .OrderBy(u => u.CreatedAt)
-                .Select(u => u.Email)
+                .OrderBy(u => u.IsCoupleGuest).ThenBy(u => u.CreatedAt) // quem paga é quem convidou
+                .Select(u => new { u.Email, u.Language })
                 .FirstOrDefaultAsync(cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(email))
+            if (string.IsNullOrWhiteSpace(user?.Email))
                 return;
 
             var manageUrl = $"{_appOptions.PublicBaseUrl.TrimEnd('/')}/subscription";
-            await _emailService.SendSubscriptionConfirmationAsync(email, plan.ToString(), manageUrl, cancellationToken);
+            await _emailService.SendSubscriptionConfirmationAsync(user.Email, plan.ToString(), manageUrl, user.Language, cancellationToken);
         }
         catch (Exception ex)
         {

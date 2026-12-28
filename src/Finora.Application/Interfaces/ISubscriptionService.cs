@@ -5,6 +5,11 @@ namespace Finora.Application.Interfaces;
 public interface ISubscriptionService
 {
     Task<SubscriptionPlan?> GetActivePlanAsync(Guid householdId, CancellationToken cancellationToken = default);
+    /// <summary>Email a confirmar a desistência (obrigatório: aviso de receção em suporte duradouro). Best-effort.</summary>
+    Task SendWithdrawalConfirmationAsync(Guid userId, SubscriptionPlan plan, long amountCents, string currency, CancellationToken cancellationToken = default);
+
+    /// <summary>A faturação (cartão, faturas, cancelar, desistir) é de quem paga; o parceiro convidado não a vê nem mexe.</summary>
+    Task<bool> CanManageBillingAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<bool> CanAddAccountAsync(Guid householdId, CancellationToken cancellationToken = default);
     Task<bool> CanAddTransactionAsync(Guid householdId, TransactionType type, int year, int month, CancellationToken cancellationToken = default);
     Task<bool> CanAccessObjectivesAsync(Guid householdId, CancellationToken cancellationToken = default);

@@ -17,6 +17,9 @@ public class User : BaseEntity
     /// <summary>IANA timezone id (e.g. Europe/Lisbon) for scheduling monthly reports.</summary>
     public string? TimeZoneId { get; set; }
 
+    /// <summary>Idioma da app, dos emails e dos relatórios: "pt" ou "en" (ver <c>Finora.Domain.Localization.Texts</c>).</summary>
+    public string Language { get; set; } = "pt";
+
     /// <summary>
     /// True once the user confirmed ownership of their email via the link sent on registration.
     /// Login is blocked until this is true. Couple guests are auto-confirmed (they proved

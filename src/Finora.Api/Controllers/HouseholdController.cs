@@ -106,7 +106,7 @@ public class HouseholdController : ControllerBase
         return household == null ? NotFound() : Ok(household);
     }
 
-    /// <summary>Leave Couple household: cancels plan for the shared household, both users end on Free; returns a new JWT with updated <c>household_id</c>.</summary>
+    /// <summary>Leave the couple. The subscription stays with whoever pays for it; returns a new JWT with updated <c>household_id</c>.</summary>
     [HttpPost("me/leave-couple")]
     [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

@@ -7,10 +7,12 @@ using Finora.Application.DTOs.Reports;
 using Finora.Application.Interfaces;
 using Finora.Domain.Entities;
 using Finora.Domain.Enums;
+using Finora.Domain.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
+using static Finora.Domain.Localization.Texts;
 
 namespace Finora.Infrastructure.Services;
 
@@ -156,6 +158,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     {
         if (year < 2000 || year > 2100 || month < 1 || month > 12)
             return null;
+        using var _ = Use((await _userRepository.GetByIdAsync(actingUserId, cancellationToken))?.Language);
 
         if (!await _subscriptionService.CanAccessMonthlyReportsAsync(householdId, cancellationToken))
             return null;
@@ -225,6 +228,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         var report = await _monthlyReportRepository.GetByIdAsync(reportId, cancellationToken);
         if (report == null || report.HouseholdId != householdId)
             return null;
+        // O PDF sai no idioma de quem o pede; no gerador mensal, no do primeiro membro do agregado.
+        using var _ = Use((await _userRepository.GetByIdAsync(actingUserId, cancellationToken))?.Language);
 
         if (!await _subscriptionService.CanAccessMonthlyReportsAsync(householdId, cancellationToken))
             return null;
@@ -452,7 +457,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         var unInc = inc.GetValueOrDefault(Guid.Empty);
         var unExp = exp.GetValueOrDefault(Guid.Empty);
         if (unInc != 0m || unExp != 0m)
-            rows.Add(new MemberRow("Sem responsável", unInc, unExp));
+            rows.Add(new MemberRow(T("Sem responsável"), unInc, unExp));
 
         return rows;
     }
@@ -638,8 +643,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         const FONT={family:"'Plus Jakarta Sans', system-ui, sans-serif",size:11};
         function alpha(hex,a){const h=hex.replace('#','');return 'rgba('+parseInt(h.slice(0,2),16)+','+parseInt(h.slice(2,4),16)+','+parseInt(h.slice(4,6),16)+','+a+')';}
         function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-        function fmt(v){const n=v.toLocaleString('pt-PT',{useGrouping:'always',minimumFractionDigits:2,maximumFractionDigits:2});return D.currency==='EUR'?n+' €':n+' '+D.currency;}
-        function compact(v){if(!isFinite(v))return '';const a=Math.abs(v);try{return new Intl.NumberFormat('pt-PT',{style:'currency',currency:D.currency||'EUR',notation:'compact',maximumFractionDigits:a>=1000&&a<10000?1:0}).format(v);}catch(e){return String(v);}}
+        function fmt(v){const n=v.toLocaleString(D.locale,{useGrouping:'always',minimumFractionDigits:2,maximumFractionDigits:2});if(D.currency!=='EUR')return n+' '+D.currency;return D.locale==='pt-PT'?n+' €':(v<0?'-€'+n.slice(1):'€'+n);}
+        function compact(v){if(!isFinite(v))return '';const a=Math.abs(v);try{return new Intl.NumberFormat(D.locale,{style:'currency',currency:D.currency||'EUR',notation:'compact',maximumFractionDigits:a>=1000&&a<10000?1:0}).format(v);}catch(e){return String(v);}}
         // Mais de 12 meses: anos anteriores agregados num só ponto, meses do último ano individuais.
         function aggregateTrend(t){
           if(t.labels.length<=12)return t;
@@ -660,9 +665,9 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         function bar(color,label,data){return{label,data,backgroundColor:color,borderRadius:6,borderSkipped:false,maxBarThickness:28,categoryPercentage:.7,barPercentage:.88};}
         function trendCharts(){const t=aggregateTrend(D.trend);
           const l=document.getElementById('cTrend');
-          if(l)new Chart(l,{type:'line',data:{labels:t.labels,datasets:[line(C.income,'Receitas',t.income),line(C.expense,'Despesas',t.expenses)]},options:{...BASE,plugins:{legend:{display:false},tooltip:{enabled:false}},scales:scales()}});
+          if(l)new Chart(l,{type:'line',data:{labels:t.labels,datasets:[line(C.income,D.t.income,t.income),line(C.expense,D.t.expenses,t.expenses)]},options:{...BASE,plugins:{legend:{display:false},tooltip:{enabled:false}},scales:scales()}});
           const b=document.getElementById('cBar');
-          if(b)new Chart(b,{type:'bar',data:{labels:t.labels,datasets:[bar(C.income,'Receitas',t.income),bar(C.expense,'Despesas',t.expenses)]},options:{...BASE,plugins:{legend:{display:false},tooltip:{enabled:false}},scales:scales()}});}
+          if(b)new Chart(b,{type:'bar',data:{labels:t.labels,datasets:[bar(C.income,D.t.income,t.income),bar(C.expense,D.t.expenses,t.expenses)]},options:{...BASE,plugins:{legend:{display:false},tooltip:{enabled:false}},scales:scales()}});}
         // Sankey — porta do TransactionsView.vue (receitas na cor de receita; despesas com a paleta sem o verde da marca).
         function buildSankey(){
           const c=document.getElementById('sankey');if(!c)return;
@@ -694,7 +699,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
           let h='<div class="sankey-col sankey-col-left" style="height:'+H+'px">';
           iN.forEach(n=>{h+='<div class="sankey-node" style="top:'+n.y+'px;height:'+n.h+'px">'+label(n,'left')+'<div class="sankey-bar" style="background:'+n.color+'"></div></div>';});
           h+='</div>'+svg(iL);
-          h+='<div class="sankey-col sankey-col-center" style="height:'+H+'px"><div class="sankey-center" style="top:'+centerTop+'px;height:'+centerH+'px"><div class="sankey-center-bar"></div><span class="sankey-center-label"><span class="sankey-center-amount">'+fmt(totalInc)+'</span><span class="sankey-center-sub">Total receitas</span></span></div></div>';
+          h+='<div class="sankey-col sankey-col-center" style="height:'+H+'px"><div class="sankey-center" style="top:'+centerTop+'px;height:'+centerH+'px"><div class="sankey-center-bar"></div><span class="sankey-center-label"><span class="sankey-center-amount">'+fmt(totalInc)+'</span><span class="sankey-center-sub">'+esc(D.t.totalIncome)+'</span></span></div></div>';
           h+=svg(eL)+'<div class="sankey-col sankey-col-right" style="height:'+H+'px">';
           eN.forEach(n=>{h+='<div class="sankey-node" style="top:'+n.y+'px;height:'+n.h+'px"><div class="sankey-bar" style="background:'+n.color+'"></div>'+label(n,'right')+'</div>';});
           h+='</div>';c.innerHTML=h;}
@@ -710,7 +715,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
 
     private static string BuildHtmlDocument(DashboardDto d, int year, int month, IReadOnlyList<MemberRow>? memberBreakdown, MonthlyReportExtrasDto? extras, string? logoDevToken)
     {
-        var culture = PtPt;
+        var culture = Culture;
         var monthName = culture.DateTimeFormat.GetMonthName(month);
         var monthTitle = char.ToUpper(monthName[0], culture) + monthName.Substring(1);
         var cur = d.Currency;
@@ -721,7 +726,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         var incItems = d.IncomeByCategory.Select((x, i) => new CatItem(x.CategoryName, x.Amount, x.Percentage, incColors[i])).ToList();
 
         var sb = new StringBuilder();
-        sb.AppendLine("<!DOCTYPE html><html lang=\"pt-PT\"><head><meta charset=\"utf-8\"/>");
+        sb.AppendLine($"<!DOCTYPE html><html lang=\"{Current}\"><head><meta charset=\"utf-8\"/>");
         sb.AppendLine("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"/><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin/>");
         sb.AppendLine("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap\"/>");
         sb.Append("<style>").Append(ReportCss).AppendLine("</style>");
@@ -731,35 +736,35 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         // ── Cabeçalho ──
         sb.AppendLine("<header class=\"report-header\"><div>");
         sb.AppendLine($"<div class=\"brand\">{LogoSvg}<span>FinoraFlow</span></div>");
-        sb.AppendLine("<div class=\"micro\">Relatório mensal</div>");
+        sb.AppendLine($"<div class=\"micro\">{T("Relatório mensal")}</div>");
         sb.AppendLine($"<h1>{H(monthTitle)} {year}</h1>");
-        sb.AppendLine($"<div class=\"header-sub\">Resumo das suas finanças em {H(monthName)} de {year}.</div>");
+        sb.AppendLine($"<div class=\"header-sub\">{T("Resumo das suas finanças em {0} de {1}.", H(monthName), year)}</div>");
         sb.AppendLine("</div>");
-        sb.AppendLine($"<div class=\"header-meta\">Período<br/><span class=\"strong num\">01/{month:00}/{year} – {DateTime.DaysInMonth(year, month):00}/{month:00}/{year}</span></div>");
+        sb.AppendLine($"<div class=\"header-meta\">{T("Período")}<br/><span class=\"strong num\">01/{month:00}/{year} – {DateTime.DaysInMonth(year, month):00}/{month:00}/{year}</span></div>");
         sb.AppendLine("</header>");
 
         // ── KPIs (valores neutros; verde/vermelho só nas variações) ──
         var prevYm = new DateTime(year, month, 1).AddMonths(-1);
         var prev = d.MonthlyTrend.FirstOrDefault(t => t.Year == prevYm.Year && t.Month == prevYm.Month);
         sb.AppendLine("<div class=\"kpis\">");
-        var vsPrev = $"vs. {MonthsShort[prevYm.Month - 1]}";
-        sb.AppendLine(Kpi("Receitas", d.MonthlyIncome, cur, DeltaBadge(d.MonthlyIncome, prev?.Income, higherIsGood: true, vsPrev)));
-        sb.AppendLine(Kpi("Despesas", d.MonthlyExpenses, cur, DeltaBadge(d.MonthlyExpenses, prev?.Expenses, higherIsGood: false, vsPrev)));
+        var vsPrev = $"vs. {MonthShort(prevYm.Month)}";
+        sb.AppendLine(Kpi(T("Receitas"), d.MonthlyIncome, cur, DeltaBadge(d.MonthlyIncome, prev?.Income, higherIsGood: true, vsPrev)));
+        sb.AppendLine(Kpi(T("Despesas"), d.MonthlyExpenses, cur, DeltaBadge(d.MonthlyExpenses, prev?.Expenses, higherIsGood: false, vsPrev)));
         string savingsFoot;
         if (d.MonthlyIncome > 0)
         {
             var rate = d.MonthlySavings / d.MonthlyIncome * 100m;
-            savingsFoot = $"<span class=\"badge {(rate >= 0 ? "badge--success" : "badge--danger")}\">{Pct(rate)}</span><span>das receitas</span>";
+            savingsFoot = $"<span class=\"badge {(rate >= 0 ? "badge--success" : "badge--danger")}\">{Pct(rate)}</span><span>{T("das receitas")}</span>";
         }
-        else savingsFoot = "<span>Sem receitas no mês</span>";
-        sb.AppendLine(Kpi("Poupança", d.MonthlySavings, cur, savingsFoot));
+        else savingsFoot = $"<span>{T("Sem receitas no mês")}</span>";
+        sb.AppendLine(Kpi(T("Poupança"), d.MonthlySavings, cur, savingsFoot));
         var nAcc = d.AccountBalancesAtPeriod.Count;
-        sb.AppendLine(Kpi("Saldo total", d.TotalBalance, cur, nAcc > 0 ? $"<span>{nAcc} {(nAcc == 1 ? "conta" : "contas")}</span>" : ""));
+        sb.AppendLine(Kpi(T("Saldo total"), d.TotalBalance, cur, nAcc > 0 ? $"<span>{nAcc} {(nAcc == 1 ? T("conta") : T("contas"))}</span>" : ""));
         sb.AppendLine("</div>");
 
         // ── Património no fim do mês (contas + investimentos + bens e valores) ──
         if (extras?.NetWorth is { } nw)
-            AppendNetWorthCard(sb, nw, cur, year, month, MonthsShort[prevYm.Month - 1]);
+            AppendNetWorthCard(sb, nw, cur, year, month, MonthShort(prevYm.Month));
 
         // ── Investimentos (resumo do mês) ──
         if (extras?.Investments is { } inv)
@@ -771,12 +776,12 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             var colors = new List<string>();
             var ci = 0;
             foreach (var r in memberBreakdown)
-                colors.Add(r.Name == "Sem responsável" ? "#94a3b8" : SeriesLight[ci++ % SeriesLight.Length]);
+                colors.Add(r.Name == T("Sem responsável") ? "#94a3b8" : SeriesLight[ci++ % SeriesLight.Length]);
             var totalExp = memberBreakdown.Sum(r => r.Expenses);
 
             sb.AppendLine("<section class=\"card\">");
-            sb.AppendLine("<div class=\"card-head\"><div><h2>Por membro</h2><div class=\"card-sub\">Receitas e despesas atribuídas a cada responsável.</div></div></div>");
-            sb.AppendLine("<table><thead><tr><th>Membro</th><th class=\"r\">Receitas</th><th class=\"r\">Despesas</th><th class=\"r\">Saldo</th></tr></thead><tbody>");
+            sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Por membro")}</h2><div class=\"card-sub\">{T("Receitas e despesas atribuídas a cada responsável.")}</div></div></div>");
+            sb.AppendLine($"<table><thead><tr><th>{T("Membro")}</th><th class=\"r\">{T("Receitas")}</th><th class=\"r\">{T("Despesas")}</th><th class=\"r\">{T("Saldo")}</th></tr></thead><tbody>");
             for (var i = 0; i < memberBreakdown.Count; i++)
             {
                 var r = memberBreakdown[i];
@@ -790,7 +795,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
 
             if (totalExp > 0)
             {
-                sb.AppendLine("<div class=\"split\"><div class=\"micro\">Repartição das despesas</div><div class=\"split-bar\">");
+                sb.AppendLine($"<div class=\"split\"><div class=\"micro\">{T("Repartição das despesas")}</div><div class=\"split-bar\">");
                 for (var i = 0; i < memberBreakdown.Count; i++)
                 {
                     if (memberBreakdown[i].Expenses <= 0) continue;
@@ -810,14 +815,14 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         }
 
         // ── Receitas / Despesas por categoria (donut + legenda HTML) ──
-        AppendCategoryCard(sb, "Receitas por categoria", "De onde veio o dinheiro este mês.", "cInc", incItems, cur, "Sem receitas registadas neste mês.");
-        AppendCategoryCard(sb, "Despesas por categoria", "Para onde foi o dinheiro este mês.", "cExp", expItems, cur, "Sem despesas registadas neste mês.");
+        AppendCategoryCard(sb, T("Receitas por categoria"), T("De onde veio o dinheiro este mês."), "cInc", incItems, cur, T("Sem receitas registadas neste mês."));
+        AppendCategoryCard(sb, T("Despesas por categoria"), T("Para onde foi o dinheiro este mês."), "cExp", expItems, cur, T("Sem despesas registadas neste mês."));
 
         // ── Fluxo (Sankey) ──
         if (incItems.Count > 0 || expItems.Count > 0)
         {
             sb.AppendLine("<section class=\"card\">");
-            sb.AppendLine("<div class=\"card-head\"><div><h2>Fluxo de receitas e despesas</h2><div class=\"card-sub\">Como as receitas do mês se distribuíram pelas despesas.</div></div></div>");
+            sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Fluxo de receitas e despesas")}</h2><div class=\"card-sub\">{T("Como as receitas do mês se distribuíram pelas despesas.")}</div></div></div>");
             sb.AppendLine("<div id=\"sankey\" class=\"sankey\"></div>");
             sb.AppendLine("</section>");
         }
@@ -826,8 +831,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         if (d.AccountBalancesAtPeriod.Count > 0)
         {
             sb.AppendLine("<section class=\"card\">");
-            sb.AppendLine("<div class=\"card-head\"><div><h2>Saldos por conta</h2><div class=\"card-sub\">Saldo de cada conta no fim do período.</div></div></div>");
-            sb.AppendLine("<table><thead><tr><th>Conta</th><th class=\"r\">Saldo</th></tr></thead><tbody>");
+            sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Saldos por conta")}</h2><div class=\"card-sub\">{T("Saldo de cada conta no fim do período.")}</div></div></div>");
+            sb.AppendLine($"<table><thead><tr><th>{T("Conta")}</th><th class=\"r\">{T("Saldo")}</th></tr></thead><tbody>");
             foreach (var a in d.AccountBalancesAtPeriod)
             {
                 var logoUrl = AccountLogoUrl(a.LogoDomain, logoDevToken);
@@ -844,19 +849,21 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         if (d.MonthlyTrend.Count > 0)
         {
             sb.AppendLine("<section class=\"card\">");
-            sb.AppendLine("<div class=\"card-head\"><div><h2>Tendência mensal</h2><div class=\"card-sub\">Receitas e despesas dos últimos meses.</div></div>");
-            sb.AppendLine("<div class=\"chart-legend\"><span class=\"item\"><span class=\"dot\" style=\"background:#15803d\"></span>Receitas</span><span class=\"item\"><span class=\"dot\" style=\"background:#dc2626\"></span>Despesas</span></div></div>");
-            sb.AppendLine("<div class=\"tile\"><div class=\"tile-title\">Evolução</div><div class=\"chart-box\"><canvas id=\"cTrend\"></canvas></div></div>");
-            sb.AppendLine("<div class=\"tile\"><div class=\"tile-title\">Receitas vs. despesas</div><div class=\"chart-box\"><canvas id=\"cBar\"></canvas></div></div>");
+            sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Tendência mensal")}</h2><div class=\"card-sub\">{T("Receitas e despesas dos últimos meses.")}</div></div>");
+            sb.AppendLine($"<div class=\"chart-legend\"><span class=\"item\"><span class=\"dot\" style=\"background:#15803d\"></span>{T("Receitas")}</span><span class=\"item\"><span class=\"dot\" style=\"background:#dc2626\"></span>{T("Despesas")}</span></div></div>");
+            sb.AppendLine($"<div class=\"tile\"><div class=\"tile-title\">{T("Evolução")}</div><div class=\"chart-box\"><canvas id=\"cTrend\"></canvas></div></div>");
+            sb.AppendLine($"<div class=\"tile\"><div class=\"tile-title\">{T("Receitas vs. despesas")}</div><div class=\"chart-box\"><canvas id=\"cBar\"></canvas></div></div>");
             sb.AppendLine("</section>");
         }
 
-        sb.AppendLine($"<footer class=\"report-footer\"><span>Gerado automaticamente pelo FinoraFlow</span><span>Relatório de {H(monthName)} de {year}</span></footer>");
+        sb.AppendLine($"<footer class=\"report-footer\"><span>{T("Gerado automaticamente pelo FinoraFlow")}</span><span>{T("Relatório de {0} de {1}", H(monthName), year)}</span></footer>");
 
         // ── Dados para os gráficos ──
         var data = new
         {
             currency = cur,
+            locale = Culture.Name,
+            t = new { income = T("Receitas"), expenses = T("Despesas"), totalIncome = T("Total receitas") },
             inc = new { labels = incItems.Select(x => x.Name), data = incItems.Select(x => (double)x.Amount), colors = incItems.Select(x => x.Color) },
             exp = new { labels = expItems.Select(x => x.Name), data = expItems.Select(x => (double)x.Amount), colors = expItems.Select(x => x.Color) },
             trend = new
@@ -886,7 +893,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         }
 
         var total = items.Sum(x => x.Amount);
-        var chart = $"<div class=\"donut-chart\"><canvas id=\"{canvasId}\"></canvas><div class=\"donut-center\"><span class=\"micro\">Total</span><span class=\"donut-center-value num\">{Money(total, currency)}</span></div></div>";
+        var chart = $"<div class=\"donut-chart\"><canvas id=\"{canvasId}\"></canvas><div class=\"donut-center\"><span class=\"micro\">{T("Total")}</span><span class=\"donut-center-value num\">{Money(total, currency)}</span></div></div>";
         var stacked = items.Count > 10;
 
         var legend = new StringBuilder();
@@ -912,7 +919,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     {
         var lastDay = DateTime.DaysInMonth(year, month);
         sb.AppendLine("<section class=\"card\">");
-        sb.AppendLine($"<div class=\"card-head\"><div><h2>Património no fim do mês</h2><div class=\"card-sub\">Contas, investimentos e bens e valores a {lastDay:00}/{month:00}/{year}.</div></div></div>");
+        sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Património no fim do mês")}</h2><div class=\"card-sub\">{T("Contas, investimentos e bens e valores a {0}.", $"{lastDay:00}/{month:00}/{year}")}</div></div></div>");
 
         var total = nw.Total;
         var delta = total - nw.PreviousTotal;
@@ -928,9 +935,9 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         // Cores = ordem da paleta categórica clara (igual ao dashboard da app).
         var parts = new (string Label, decimal Value, string Color)[]
         {
-            ("Contas", nw.Accounts, SeriesLight[0]),
-            ("Investimentos", nw.Investments, SeriesLight[1]),
-            ("Bens e valores", nw.Assets, SeriesLight[2]),
+            (T("Contas"), nw.Accounts, SeriesLight[0]),
+            (T("Investimentos"), nw.Investments, SeriesLight[1]),
+            (T("Bens e valores"), nw.Assets, SeriesLight[2]),
         };
         var positive = parts.Sum(p => Math.Max(0m, p.Value));
         if (positive > 0m)
@@ -954,7 +961,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         {
             sb.Append("<ul class=\"notes\">");
             foreach (var r in nw.Revaluations)
-                sb.Append($"<li>{H(r.Name)} reavaliado: <span class=\"num\">{Money(r.Value, cur)}</span></li>");
+                sb.Append($"<li>{T("{0} reavaliado:", H(r.Name))} <span class=\"num\">{Money(r.Value, cur)}</span></li>");
             sb.AppendLine("</ul>");
         }
         sb.AppendLine("</section>");
@@ -963,28 +970,28 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     private static void AppendInvestmentsCard(StringBuilder sb, InvestmentsReportSection inv, string cur)
     {
         sb.AppendLine("<section class=\"card\">");
-        sb.AppendLine("<div class=\"card-head\"><div><h2>Investimentos</h2><div class=\"card-sub\">Carteira no fim do mês, em euros.</div></div></div>");
+        sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Investimentos")}</h2><div class=\"card-sub\">{T("Carteira no fim do mês, em euros.")}</div></div></div>");
         sb.Append("<div class=\"stats\">");
 
-        var cashSub = inv.UninvestedCash > 0m ? $"<span>+ {Money(inv.UninvestedCash, cur)} em fundos livres</span>" : "";
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">Valor de mercado</div><div class=\"stat-val num\">{Money(inv.Value, cur)}</div><div class=\"stat-sub num\">{cashSub}</div></div>");
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">Investido</div><div class=\"stat-val num\">{Money(inv.Cost, cur)}</div><div class=\"stat-sub\"><span>Custo das posições</span></div></div>");
+        var cashSub = inv.UninvestedCash > 0m ? $"<span>{T("+ {0} em fundos livres", Money(inv.UninvestedCash, cur))}</span>" : "";
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Valor de mercado")}</div><div class=\"stat-val num\">{Money(inv.Value, cur)}</div><div class=\"stat-sub num\">{cashSub}</div></div>");
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Investido")}</div><div class=\"stat-val num\">{Money(inv.Cost, cur)}</div><div class=\"stat-sub\"><span>{T("Custo das posições")}</span></div></div>");
 
         var cls = inv.MonthChange > 0 ? "pos" : inv.MonthChange < 0 ? "neg" : "";
         var badge = inv.MonthChangePct is { } p
             ? $"<span class=\"badge {(p > 0 ? "badge--success" : p < 0 ? "badge--danger" : "badge--neutral")} num\">{SignedPct(p)}</span>"
             : "";
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">Resultado do mês</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.MonthChange, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Resultado do mês")}</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.MonthChange, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
 
-        var depSub = inv.NetDeposits == 0m ? "<span>Sem depósitos</span>" : inv.NetDeposits > 0m ? "<span>Entradas líquidas</span>" : "<span>Levantamentos líquidos</span>";
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">Depósitos no mês</div><div class=\"stat-val num\">{Money(inv.NetDeposits, cur)}</div><div class=\"stat-sub\">{depSub}</div></div>");
+        var depSub = inv.NetDeposits == 0m ? $"<span>{T("Sem depósitos")}</span>" : inv.NetDeposits > 0m ? $"<span>{T("Entradas líquidas")}</span>" : $"<span>{T("Levantamentos líquidos")}</span>";
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Depósitos no mês")}</div><div class=\"stat-val num\">{Money(inv.NetDeposits, cur)}</div><div class=\"stat-sub\">{depSub}</div></div>");
         sb.AppendLine("</div>");
 
         if (inv.Gainers.Count > 0 || inv.Losers.Count > 0)
         {
             sb.Append("<div class=\"movers\">");
-            AppendMovers(sb, "Maiores subidas", inv.Gainers, cur, "Sem subidas este mês.");
-            AppendMovers(sb, "Maiores descidas", inv.Losers, cur, "Sem descidas este mês.");
+            AppendMovers(sb, T("Maiores subidas"), inv.Gainers, cur, T("Sem subidas este mês."));
+            AppendMovers(sb, T("Maiores descidas"), inv.Losers, cur, T("Sem descidas este mês."));
             sb.AppendLine("</div>");
         }
         sb.AppendLine("</section>");
@@ -1017,7 +1024,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     private static string DeltaBadge(decimal current, decimal? previous, bool higherIsGood, string vsLabel)
     {
         if (previous is not { } p || p <= 0)
-            return "<span>Sem mês anterior para comparar</span>";
+            return $"<span>{T("Sem mês anterior para comparar")}</span>";
         var delta = (current - p) / p * 100m;
         if (Math.Abs(delta) < 0.05m)
             return $"<span class=\"badge badge--neutral\">{Pct(0m)}</span><span>{H(vsLabel)}</span>";
@@ -1026,22 +1033,27 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         return $"<span class=\"badge {(good ? "badge--success" : "badge--danger")}\">{sign}{Pct(Math.Abs(delta))}</span><span>{H(vsLabel)}</span>";
     }
 
-    private static readonly string[] MonthsShort = { "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez." };
-
+    private static string MonthShort(int month) => Culture.DateTimeFormat.GetAbbreviatedMonthName(month).TrimEnd('.') + ".";
 
     private static readonly CultureInfo PtPt = CultureInfo.GetCultureInfo("pt-PT");
+    /// <summary>Inglês com € e datas dia/mês — o mesmo locale da app (LOCALE em src/i18n).</summary>
+    private static readonly CultureInfo EnIe = CultureInfo.GetCultureInfo("en-IE");
+    private static CultureInfo Culture => Current == En ? EnIe : PtPt;
 
     /// <summary>
-    /// Valor monetário em pt-PT, independente da cultura da máquina (no servidor Linux a cultura por defeito
-    /// daria "2,250.00"). Milhares sempre separados ("5 550,00 €"), igual à app (`PT_GROUPING`) e ao `fmt()` JS.
-    /// "1 234,56 €" para EUR; outras moedas mantêm o código ("1 234,56 USD").
+    /// Valor monetário no idioma do relatório, independente da cultura da máquina (no servidor Linux a cultura por
+    /// defeito daria "2,250.00"). Milhares sempre separados, igual à app (`PT_GROUPING`) e ao `fmt()` JS:
+    /// "1 234,56 €" (pt) / "€1,234.56" (en). Outras moedas mantêm o código ("1 234,56 USD").
     /// </summary>
     public static string Money(decimal value, string currency)
     {
-        var number = value.ToString("N2", PtPt);
-        return string.Equals(currency, "EUR", StringComparison.OrdinalIgnoreCase) ? $"{number} €" : $"{number} {currency}";
+        if (!string.Equals(currency, "EUR", StringComparison.OrdinalIgnoreCase))
+            return $"{value.ToString("N2", Culture)} {currency}";
+        if (Current == En)
+            return $"{(value < 0 ? "-" : "")}€{Math.Abs(value).ToString("N2", EnIe)}";
+        return $"{value.ToString("N2", PtPt)} €";
     }
 
-    /// <summary>Percentagem em pt-PT ("55,6%").</summary>
-    public static string Pct(decimal value) => $"{value.ToString("N1", PtPt)}%";
+    /// <summary>Percentagem no idioma do relatório ("55,6%" / "55.6%").</summary>
+    public static string Pct(decimal value) => $"{value.ToString("N1", Culture)}%";
 }
