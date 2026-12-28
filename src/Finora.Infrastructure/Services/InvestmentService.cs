@@ -325,7 +325,9 @@ public class InvestmentService : IInvestmentService
         var symbols = withTx.Select(h => h.ProviderSymbol)
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var currencies = withTx.Select(h => h.Currency)
+        // Os fechos vêm na moeda da cotação, que pode não ser a do extrato (ex.: eToro regista tudo em USD).
+        string PriceCurrency(InvestmentHolding h) => quotes.GetValueOrDefault(h.ProviderSymbol)?.Currency ?? h.Currency;
+        var currencies = withTx.Select(PriceCurrency)
             .Where(c => !string.IsNullOrWhiteSpace(c) && !string.Equals(c, "EUR", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -349,7 +351,7 @@ public class InvestmentService : IInvestmentService
         foreach (var h in withTx)
         {
             var prices = priceTasks.TryGetValue(h.ProviderSymbol, out var pt) ? pt.Result : (IReadOnlyList<PricePoint>)Array.Empty<PricePoint>();
-            IReadOnlyDictionary<DateOnly, decimal> fxMap = fxTasks.TryGetValue(h.Currency, out var ft) ? ft.Result : emptyFx;
+            IReadOnlyDictionary<DateOnly, decimal> fxMap = fxTasks.TryGetValue(PriceCurrency(h), out var ft) ? ft.Result : emptyFx;
             var splits = splitTasks.TryGetValue(h.ProviderSymbol, out var stk) ? stk.Result : NoSplits;
             prepared.Add(BuildHoldingSeries(h, prices, fxMap, rates, quotes.GetValueOrDefault(h.ProviderSymbol), splits, fxFee));
         }
@@ -457,16 +459,17 @@ public class InvestmentService : IInvestmentService
 
         // Série de câmbio ordenada + fallback (taxa de hoje para a moeda).
         s.Fx = fxMap.Select(kv => (kv.Key, kv.Value)).OrderBy(x => x.Key).ToList();
-        s.FxFallback = string.Equals(h.Currency, "EUR", StringComparison.OrdinalIgnoreCase)
+        var priceCurrency = quote?.Currency ?? h.Currency;
+        s.FxFallback = string.Equals(priceCurrency, "EUR", StringComparison.OrdinalIgnoreCase)
             ? 1m
-            : (rates.TryGetValue(h.Currency, out var r) ? r : 1m);
+            : (rates.TryGetValue(priceCurrency, out var r) ? r : 1m);
 
         s.FxFeeFactor = PositionMath.SellFxFeeFactor(h.Transactions, h.Currency, householdFxFeePercent);
         s.CurrentInvestedEur = qty * avgCostEur; // = quantidade líquida (ajustada) × custo médio (EUR)
         if (quote != null)
         {
             var quoteRate = rates.TryGetValue(quote.Currency, out var qr) ? qr : 1m;
-            s.CurrentValueEur = netAdjQty * quote.Price * quoteRate * s.FxFeeFactor;
+            s.CurrentValueEur = Math.Max(0m, netAdjQty) * quote.Price * quoteRate * s.FxFeeFactor;
         }
         return s;
     }
@@ -591,11 +594,7 @@ public class InvestmentService : IInvestmentService
 
         // IDs já existentes neste agregado (para ignorar duplicados em reimportações).
         var existingHoldings = await _investmentRepository.GetByHouseholdIdAsync(householdId, cancellationToken);
-        var seenExternalIds = new HashSet<string>(
-            existingHoldings.SelectMany(h => h.Transactions)
-                .Select(t => t.ExternalId)
-                .Where(id => !string.IsNullOrEmpty(id))!,
-            StringComparer.Ordinal);
+        var dedup = new ImportDedup(existingHoldings.SelectMany(h => h.Transactions).Select(t => t.ExternalId));
 
         var holdingCache = new Dictionary<string, InvestmentHolding>(StringComparer.OrdinalIgnoreCase);
         var touchedSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -608,8 +607,14 @@ public class InvestmentService : IInvestmentService
 
         foreach (var (trade, date) in ordered)
         {
+            // Preços em pence (GBX) → libras, antes de qualquer cálculo.
+            var (tradeCcy, divisor) = MinorUnits.Normalize(trade.Currency);
+            trade.Currency = tradeCcy;
+            trade.UnitPrice /= divisor;
+            if (divisor != 1m) trade.FxRateToEur = null;
+
             var externalId = trade.ExternalId?.Trim() ?? string.Empty;
-            var isDuplicate = string.IsNullOrEmpty(externalId) ? false : !seenExternalIds.Add(externalId);
+            var isDuplicate = !dedup.TryAdd(externalId);
 
             result.Items.Add(new InvestmentImportItemDto
             {
@@ -675,13 +680,14 @@ public class InvestmentService : IInvestmentService
                 if (!string.IsNullOrEmpty(extId) && !existingDepositIds.Add(extId)) continue; // duplicado
                 result.DepositsImported++;
                 if (dryRun) continue;
+                var depDate = ParseDateOnly(dep.Date);
                 toAdd.Add(new InvestmentDeposit
                 {
                     Id = Guid.NewGuid(),
                     HouseholdId = householdId,
-                    Date = ParseDateOnly(dep.Date),
-                    Amount = dep.Amount,
-                    Currency = string.IsNullOrWhiteSpace(dep.Currency) ? "EUR" : dep.Currency.ToUpperInvariant(),
+                    Date = depDate,
+                    Amount = await ToEurAsync(dep.Amount, dep.Currency, depDate, cancellationToken),
+                    Currency = "EUR",
                     ExternalId = string.IsNullOrEmpty(extId) ? null : extId,
                     CreatedAt = DateTime.UtcNow,
                 });
@@ -725,13 +731,14 @@ public class InvestmentService : IInvestmentService
                 var kind = (m.Kind ?? "other").Trim().ToLowerInvariant();
                 if (kind is not ("interest" or "fee" or "spinoff" or "other")) kind = "other";
                 var description = m.Description?.Trim();
+                var moveDate = ParseDateOnly(m.Date);
                 toAdd.Add(new InvestmentCashMovement
                 {
                     Id = Guid.NewGuid(),
                     HouseholdId = householdId,
-                    Date = ParseDateOnly(m.Date),
-                    Amount = m.Amount,
-                    Currency = string.IsNullOrWhiteSpace(m.Currency) ? "EUR" : m.Currency.ToUpperInvariant(),
+                    Date = moveDate,
+                    Amount = await ToEurAsync(m.Amount, m.Currency, moveDate, cancellationToken),
+                    Currency = "EUR",
                     Kind = kind,
                     Description = string.IsNullOrEmpty(description) ? null : description[..Math.Min(200, description.Length)],
                     ExternalId = string.IsNullOrEmpty(extId) ? null : extId,
@@ -994,13 +1001,14 @@ public class InvestmentService : IInvestmentService
             {
                 var extId = div.ExternalId?.Trim() ?? string.Empty;
                 if (div.AmountGross <= 0m) continue;
+                var (currency, divisor) = MinorUnits.Normalize(div.Currency);
+                var gross = div.AmountGross / divisor;
                 if (!string.IsNullOrEmpty(extId) && !existingIds.Add(extId)) continue; // duplicado
                 result.DividendsImported++;
                 if (dryRun) continue;
 
                 var date = ParseDateOnly(div.Date);
-                var currency = string.IsNullOrWhiteSpace(div.Currency) ? "EUR" : div.Currency.Trim().ToUpperInvariant();
-                var tax = Math.Min(Math.Max(0m, div.WithholdingTax), div.AmountGross);
+                var tax = Math.Min(Math.Max(0m, div.WithholdingTax / divisor), gross);
                 var symbol = (div.ProviderSymbol ?? string.Empty).Trim();
                 var holding = Match(symbol);
                 toAdd.Add(new InvestmentDividend
@@ -1010,9 +1018,9 @@ public class InvestmentService : IInvestmentService
                     HoldingId = holding?.Id,
                     Symbol = holding?.ProviderSymbol ?? symbol,
                     Date = date,
-                    AmountGross = div.AmountGross,
+                    AmountGross = gross,
                     WithholdingTax = tax,
-                    AmountNet = div.AmountGross - tax,
+                    AmountNet = gross - tax,
                     Currency = currency,
                     FxRateToEur = currency == "EUR" ? 1m : await _fxRateService.GetRateToEurAsync(currency, date, cancellationToken),
                     ExternalId = string.IsNullOrEmpty(extId) ? null : extId,
@@ -1041,17 +1049,23 @@ public class InvestmentService : IInvestmentService
         => s.Length == 12 && char.IsLetter(s[0]) && char.IsLetter(s[1]) && char.IsDigit(s[11]);
 
     /// <summary>Resolve um ISIN → instrumento cotável (Twelve Data aceita ISIN). Best-effort, com cache por importação.</summary>
-    private async Task<InstrumentSearchResult?> ResolveIsinAsync(string isin, CancellationToken cancellationToken)
+    private async Task<InstrumentSearchResult?> ResolveIsinAsync(string isin, string ticker, string currency, CancellationToken cancellationToken)
     {
-        if (_isinResolveCache.TryGetValue(isin, out var cached)) return cached;
+        var cacheKey = $"{isin}|{ticker}|{currency}";
+        if (_isinResolveCache.TryGetValue(cacheKey, out var cached)) return cached;
         InstrumentSearchResult? result = null;
         try
         {
             var results = await _marketDataProvider.SearchAsync(isin, cancellationToken);
-            result = results.Count > 0 ? results[0] : null;
+            // O mesmo ISIN negoceia em várias bolsas: prefere a do ticker/moeda do extrato (com sufixo que o Yahoo cota).
+            var sameCurrency = results.Where(r => string.Equals(r.Currency, currency, StringComparison.OrdinalIgnoreCase)
+                && (r.ProviderSymbol.Contains('.') || r.Currency == "USD")).ToList();
+            result = sameCurrency.FirstOrDefault(r => string.Equals(r.Symbol, ticker, StringComparison.OrdinalIgnoreCase))
+                ?? sameCurrency.FirstOrDefault()
+                ?? results.FirstOrDefault();
         }
         catch { /* rate-limit / falha → fica como ISIN */ }
-        _isinResolveCache[isin] = result;
+        _isinResolveCache[cacheKey] = result;
         return result;
     }
 
@@ -1068,9 +1082,16 @@ public class InvestmentService : IInvestmentService
         var type = trade.Type;
         var isinForLookup = !string.IsNullOrWhiteSpace(trade.Isin) ? trade.Isin! : (LooksLikeIsin(providerSymbol) ? providerSymbol : null);
 
-        if (LooksLikeIsin(providerSymbol) && isinForLookup != null)
+        // Ticker europeu sem bolsa (ex.: Trading 212 "VWCE" em EUR) → o Yahoo não o cota; o ISIN dá a bolsa.
+        // Só para posições novas: quem já tem a posição com este símbolo mantém-na.
+        var europeanWithoutExchange = isinForLookup != null && string.IsNullOrWhiteSpace(trade.Exchange)
+            && !providerSymbol.Contains('.') && !providerSymbol.Contains('-')
+            && !string.Equals(trade.Currency, "USD", StringComparison.OrdinalIgnoreCase)
+            && await _investmentRepository.GetByProviderSymbolAsync(householdId, providerSymbol, cancellationToken) == null;
+
+        if ((LooksLikeIsin(providerSymbol) || europeanWithoutExchange) && isinForLookup != null)
         {
-            var r = await ResolveIsinAsync(isinForLookup, cancellationToken);
+            var r = await ResolveIsinAsync(isinForLookup, trade.BaseSymbol, trade.Currency, cancellationToken);
             if (r != null && !string.IsNullOrWhiteSpace(r.ProviderSymbol))
             {
                 providerSymbol = r.ProviderSymbol;
@@ -1195,7 +1216,26 @@ public class InvestmentService : IInvestmentService
     private async Task<Dictionary<string, InstrumentQuote>> GetQuoteMapAsync(IEnumerable<string> symbols, CancellationToken cancellationToken)
     {
         var quotes = await _quoteRepository.GetBySymbolsAsync(symbols, cancellationToken);
-        return quotes.ToDictionary(q => q.ProviderSymbol, q => q);
+        return quotes.ToDictionary(q => q.ProviderSymbol, InMajorUnits);
+    }
+
+    /// <summary>Cotações gravadas em pence (antes da conversão à entrada) → moeda principal.</summary>
+    private static InstrumentQuote InMajorUnits(InstrumentQuote q)
+    {
+        var (currency, divisor) = MinorUnits.Normalize(q.Currency);
+        if (divisor == 1m) return q;
+        return new InstrumentQuote
+        {
+            Id = q.Id, ProviderSymbol = q.ProviderSymbol, Price = q.Price / divisor, Currency = currency, AsOf = q.AsOf,
+            PreviousClose = q.PreviousClose / divisor, CreatedAt = q.CreatedAt, UpdatedAt = q.UpdatedAt,
+        };
+    }
+
+    /// <summary>Dinheiro do extrato (depósitos, juros, taxas) em EUR ao câmbio da data: as somas dos fundos livres são em EUR.</summary>
+    private async Task<decimal> ToEurAsync(decimal amount, string? currency, DateTime date, CancellationToken cancellationToken)
+    {
+        var (ccy, divisor) = MinorUnits.Normalize(currency);
+        return ccy == "EUR" ? amount : amount / divisor * await _fxRateService.GetRateToEurAsync(ccy, date, cancellationToken);
     }
 
     private async Task<bool> UserBelongsToHouseholdAsync(Guid userId, Guid householdId, CancellationToken cancellationToken)
@@ -1244,11 +1284,13 @@ public class InvestmentService : IInvestmentService
         {
             // Valor em EUR líquido da taxa de conversão da corretora (o que receberia ao vender), como a corretora mostra.
             var rate = RateOf(quote.Currency) * PositionMath.SellFxFeeFactor(h.Transactions, h.Currency, householdFxFeePercent);
-            currentValueEur = netQty * quote.Price * rate;
+            // Venda sem a compra registada (extrato incompleto) → quantidade negativa: vale 0, não uma dívida.
+            var heldQty = Math.Max(0m, netQty);
+            currentValueEur = heldQty * quote.Price * rate;
             returnEur = currentValueEur - investedEur;
             returnPct = investedEur != 0 ? returnEur / Math.Abs(investedEur) * 100m : null;
 
-            if (PositionMath.DayChange(netQty, quote.Price, quote.PreviousClose, rate) is { } day)
+            if (PositionMath.DayChange(heldQty, quote.Price, quote.PreviousClose, rate) is { } day)
             {
                 dayChangeEur = day.Eur;
                 dayChangePct = day.Pct;
@@ -1278,6 +1320,7 @@ public class InvestmentService : IInvestmentService
             Quantity = netQty,
             AverageCost = avgCost,
             CurrentPrice = currentPrice,
+            PriceCurrency = quote?.Currency ?? h.Currency,
             PriceAsOf = quote?.AsOf,
             InvestedEur = investedEur,
             CurrentValueEur = currentValueEur,
