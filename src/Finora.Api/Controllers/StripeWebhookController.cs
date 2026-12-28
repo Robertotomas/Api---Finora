@@ -26,6 +26,7 @@ public class StripeWebhookController : ControllerBase
     }
 
     [HttpPost("webhooks")]
+    [RequestSizeLimit(512 * 1024)] // endpoint anónimo e sem rate limit: não aceitar corpos grandes
     public async Task<IActionResult> Handle(CancellationToken cancellationToken)
     {
         using var reader = new StreamReader(Request.Body);
@@ -34,14 +35,8 @@ public class StripeWebhookController : ControllerBase
 
         try
         {
-            await _stripeService.HandleWebhookAsync(json, signature, cancellationToken);
-            return Ok();
-        }
-        catch (Stripe.StripeException ex)
-        {
-            // Bad/forged signature or malformed event — reject so Stripe surfaces the failure.
-            _logger.LogWarning(ex, "Stripe webhook signature verification failed");
-            return BadRequest();
+            // false = bad/forged signature or malformed event.
+            return await _stripeService.HandleWebhookAsync(json, signature, cancellationToken) ? Ok() : BadRequest();
         }
         catch (Exception ex)
         {

@@ -3,6 +3,7 @@ using Finora.Application.Interfaces;
 using Finora.Application.Options;
 using Finora.Domain.Entities;
 using Finora.Domain.Enums;
+using Finora.Domain.Localization;
 using Finora.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -44,6 +45,7 @@ public class StripeService : IStripeService
     public async Task<string> CreateCheckoutUrlAsync(Guid householdId, SubscriptionPlan plan, BillingInterval interval, CancellationToken cancellationToken = default)
     {
         EnsureConfigured();
+        using var _ = await LockAsync(householdId, cancellationToken);
         var customerId = await EnsureCustomerAsync(householdId, cancellationToken);
         var priceId = await ResolvePriceIdAsync(plan, interval, cancellationToken);
         var appBase = _appOptions.PublicBaseUrl.TrimEnd('/');
@@ -53,7 +55,9 @@ public class StripeService : IStripeService
         // CONFIRMAÇÃO do Stripe (Customer Portal, fluxo subscription_update_confirm), que mostra o plano
         // novo e o valor proporcional a pagar hoje. Só muda depois de o utilizador confirmar lá; o plano
         // local é atualizado pelo webhook customer.subscription.updated (+ sync no regresso).
-        var existing = await FindLiveSubscriptionAsync(customerId, cancellationToken);
+        // Fecha também páginas de pagamento esquecidas noutro separador: pagar em duas dava duas subscrições.
+        await ExpireOpenCheckoutsAsync(customerId, cancellationToken);
+        var existing = StripeSubscriptionRules.PickLive(await ListSubscriptionsAsync(customerId, cancellationToken));
         if (existing != null)
             return await CreatePlanChangeConfirmUrlAsync(existing, customerId, priceId, appBase, cancellationToken);
 
@@ -63,6 +67,7 @@ public class StripeService : IStripeService
             Customer = customerId,
             ClientReferenceId = householdId.ToString(),
             AllowPromotionCodes = true,
+            Locale = Texts.Current, // o cliente vê o pagamento no idioma da app
             LineItems = new List<Stripe.Checkout.SessionLineItemOptions>
             {
                 new() { Price = priceId, Quantity = 1 }
@@ -83,6 +88,7 @@ public class StripeService : IStripeService
     public async Task<string> CreatePortalUrlAsync(Guid householdId, CancellationToken cancellationToken = default)
     {
         EnsureConfigured();
+        using var _ = await LockAsync(householdId, cancellationToken);
         var customerId = await EnsureCustomerAsync(householdId, cancellationToken);
         var appBase = _appOptions.PublicBaseUrl.TrimEnd('/');
 
@@ -90,81 +96,294 @@ public class StripeService : IStripeService
             new Stripe.BillingPortal.SessionCreateOptions
             {
                 Customer = customerId,
+                Locale = Texts.Current,
                 ReturnUrl = $"{appBase}/subscription"
             }, null, cancellationToken);
 
         return session.Url;
     }
 
-    public async Task HandleWebhookAsync(string json, string signatureHeader, CancellationToken cancellationToken = default)
+    public async Task<bool> HandleWebhookAsync(string json, string signatureHeader, CancellationToken cancellationToken = default)
     {
-        // Throws StripeException on a bad/forged signature — the controller turns that into a 400.
-        var stripeEvent = EventUtility.ConstructEvent(
-            json, signatureHeader, _options.WebhookSecret, throwOnApiVersionMismatch: false);
+        // Sem segredo NUNCA se aceita um evento: um HMAC com chave vazia seria falsificável por qualquer pessoa.
+        if (string.IsNullOrWhiteSpace(_options.WebhookSecret))
+            throw new InvalidOperationException("Stripe:WebhookSecret em falta — webhook recusado.");
+        EnsureConfigured();
 
-        switch (stripeEvent.Type)
+        Event stripeEvent;
+        try
         {
-            case "customer.subscription.created":
-            case "customer.subscription.updated":
-            case "customer.subscription.deleted":
-                if (stripeEvent.Data.Object is not StripeSubscription sub) break;
-                await ApplySubscriptionStateAsync(sub, isDeleted: stripeEvent.Type == "customer.subscription.deleted", cancellationToken);
-                break;
-
-            default:
-                _logger.LogDebug("Stripe webhook ignored event {Type}", stripeEvent.Type);
-                break;
+            stripeEvent = EventUtility.ConstructEvent(
+                json, signatureHeader, _options.WebhookSecret, throwOnApiVersionMismatch: false);
         }
+        catch (Exception ex) when (ex is StripeException or Newtonsoft.Json.JsonException)
+        {
+            _logger.LogWarning("Stripe webhook rejected: {Reason}", ex.Message);
+            return false;
+        }
+
+        if (stripeEvent.Type.StartsWith("customer.subscription.", StringComparison.Ordinal)
+            && stripeEvent.Data.Object is StripeSubscription { CustomerId: { Length: > 0 } customerId })
+        {
+            // O evento serve só de aviso: o Stripe não garante a ordem de entrega e pode repetir eventos
+            // antigos. O estado é sempre relido da API (ver ReconcileAsync).
+            var householdId = await _db.Households
+                .AsNoTracking()
+                .Where(h => h.StripeCustomerId == customerId)
+                .Select(h => (Guid?)h.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (householdId == null)
+                _logger.LogWarning("Stripe event {EventId}: customer {CustomerId} has no household", stripeEvent.Id, customerId);
+            else
+                await ReconcileAsync(householdId.Value, customerId, cancellationToken);
+        }
+
+        return true;
     }
 
     public async Task SyncFromStripeAsync(Guid householdId, CancellationToken cancellationToken = default)
     {
         EnsureConfigured();
-        var household = await _db.Households.FirstOrDefaultAsync(h => h.Id == householdId, cancellationToken);
-        if (household?.StripeCustomerId is not { Length: > 0 } customerId)
+        var customerId = await GetCustomerIdAsync(householdId, cancellationToken);
+        if (customerId == null)
             return; // no Stripe customer yet → nothing to reconcile
 
-        var subs = await new Stripe.SubscriptionService().ListAsync(new SubscriptionListOptions
-        {
-            Customer = customerId,
-            Status = "active",
-            Limit = 1,
-            Expand = new List<string> { "data.items.data.price" }
-        }, null, cancellationToken);
+        await ReconcileAsync(householdId, customerId, cancellationToken);
+    }
 
-        var active = subs.Data.FirstOrDefault();
-        if (active == null)
+    public async Task CancelWithUnusedRefundAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        var customerId = await GetCustomerIdAsync(householdId, cancellationToken);
+        if (customerId == null)
+            return; // nunca passou pelo Stripe → nada a cobrar
+
+        EnsureConfigured();
+        using var _ = await LockAsync(householdId, cancellationToken);
+
+        // Uma página de pagamento ainda aberta criaria uma subscrição depois do cancelamento.
+        await ExpireOpenCheckoutsAsync(customerId, cancellationToken);
+
+        foreach (var sub in await ListSubscriptionsAsync(customerId, cancellationToken))
+        {
+            // Reembolsar primeiro: se o cancelamento falhar a seguir, repetir não reembolsa outra vez.
+            // Só com o período pago ("active"): em past_due não há nada por usar que tenha sido pago.
+            if (sub.Status == "active")
+                await RefundAsync(sub, await UnusedAmountAsync(sub, cancellationToken), "joined_couple", cancellationToken);
+            await CancelNowAsync(sub, cancellationToken);
+        }
+    }
+
+    public async Task<WithdrawalOffer?> GetWithdrawalOfferAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        var customerId = await GetCustomerIdAsync(householdId, cancellationToken);
+        if (customerId == null) return null;
+        EnsureConfigured();
+        return (await FindWithdrawableAsync(customerId, cancellationToken))?.Offer;
+    }
+
+    public async Task<WithdrawalOffer?> WithdrawAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        var customerId = await GetCustomerIdAsync(householdId, cancellationToken);
+        if (customerId == null) return null;
+        EnsureConfigured();
+
+        using (await LockAsync(householdId, cancellationToken))
+        {
+            if (await FindWithdrawableAsync(customerId, cancellationToken) is not { } found) return null;
+
+            await RefundAsync(found.Subscription, long.MaxValue, "withdrawal", cancellationToken);
+            await CancelNowAsync(found.Subscription, cancellationToken);
+            await ReconcileLockedAsync(householdId, customerId, cancellationToken);
+            return found.Offer;
+        }
+    }
+
+    // ── helpers ───────────────────────────────────────────────────────────────
+
+    // Serializa as operações de faturação do mesmo agregado (duplo clique, webhook + regresso do Checkout),
+    // para não criar dois clientes ou duas subscrições. Número fixo de trincos: não cresce com os agregados.
+    private static readonly SemaphoreSlim[] BillingLocks =
+        Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    private static async Task<IDisposable> LockAsync(Guid householdId, CancellationToken cancellationToken)
+    {
+        var gate = BillingLocks[(householdId.GetHashCode() & int.MaxValue) % BillingLocks.Length];
+        await gate.WaitAsync(cancellationToken);
+        return new Releaser(gate);
+    }
+
+    private sealed class Releaser(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
+    /// <summary>
+    /// Põe o plano local igual ao que o Stripe diz AGORA. É o único sítio que decide o plano a partir do
+    /// Stripe (webhook e /sync): com regras diferentes, um pagamento em atraso era pago num e Free no outro.
+    /// </summary>
+    private async Task ReconcileAsync(Guid householdId, string customerId, CancellationToken cancellationToken)
+    {
+        using var _ = await LockAsync(householdId, cancellationToken);
+        // O cliente pode ter mudado de agregado (saída do casal) enquanto se esperava pela vez.
+        if (await GetCustomerIdAsync(householdId, cancellationToken) == customerId)
+            await ReconcileLockedAsync(householdId, customerId, cancellationToken);
+    }
+
+    private async Task ReconcileLockedAsync(Guid householdId, string customerId, CancellationToken cancellationToken)
+    {
+        var live = StripeSubscriptionRules.PickLive(await ListSubscriptionsAsync(customerId, cancellationToken));
+        if (live == null)
         {
             await _subscriptionService.SyncStripeSubscriptionAsync(
                 householdId, SubscriptionPlan.Free, SubscriptionStatus.Cancelled, null, cancellationToken);
             return;
         }
 
-        var plan = await PlanForPriceAsync(active.Items?.Data?.FirstOrDefault()?.Price?.Id, cancellationToken);
-        if (plan == null) return;
+        var plan = await PlanForPriceAsync(live.Items?.Data?.FirstOrDefault()?.Price?.Id, cancellationToken);
+        if (plan == null)
+        {
+            _logger.LogWarning("Stripe subscription {SubId} has an unrecognised price", live.Id);
+            return;
+        }
 
         await _subscriptionService.SyncStripeSubscriptionAsync(
-            householdId, plan.Value, SubscriptionStatus.Active, active.Id, cancellationToken);
+            householdId, plan.Value, SubscriptionStatus.Active, live.Id, cancellationToken);
+
+        if (plan == SubscriptionPlan.Couple && (live.CancelAtPeriodEnd || live.CancelAt != null))
+            await _subscriptionService.WarnCoupleEndingAsync(householdId, live.Id, live.CancelAt ?? live.CurrentPeriodEnd, cancellationToken);
     }
 
-    // ── helpers ───────────────────────────────────────────────────────────────
-
-    /// <summary>Subscrição do cliente que ainda está a cobrar (ativa, em trial ou com pagamento em atraso).</summary>
-    private static async Task<StripeSubscription?> FindLiveSubscriptionAsync(string customerId, CancellationToken cancellationToken)
+    /// <summary>Todas as subscrições do cliente exceto as canceladas (o que o Stripe devolve sem filtro).</summary>
+    private static async Task<List<StripeSubscription>> ListSubscriptionsAsync(string customerId, CancellationToken cancellationToken)
     {
-        // Sem filtro de estado o Stripe devolve todas exceto as canceladas.
         var subs = await new Stripe.SubscriptionService().ListAsync(new SubscriptionListOptions
         {
             Customer = customerId,
-            Limit = 10,
+            Limit = 100,
             Expand = new List<string> { "data.items.data.price" }
         }, null, cancellationToken);
-
-        return subs.Data
-            .Where(s => s.Status is "active" or "trialing" or "past_due")
-            .OrderByDescending(s => s.Created)
-            .FirstOrDefault();
+        return subs.Data;
     }
+
+    private async Task CancelNowAsync(StripeSubscription sub, CancellationToken cancellationToken)
+    {
+        await new Stripe.SubscriptionService().CancelAsync(
+            sub.Id, new SubscriptionCancelOptions { InvoiceNow = false, Prorate = false }, null, cancellationToken);
+        _logger.LogInformation("Stripe subscription {SubId} cancelled", sub.Id);
+    }
+
+    private async Task<(StripeSubscription Subscription, WithdrawalOffer Offer)?> FindWithdrawableAsync(string customerId, CancellationToken cancellationToken)
+    {
+        var sub = StripeSubscriptionRules.PickLive(await ListSubscriptionsAsync(customerId, cancellationToken));
+        if (sub == null || !StripeSubscriptionRules.CanWithdraw(sub.Created, DateTime.UtcNow)) return null;
+
+        var price = sub.Items?.Data?.FirstOrDefault()?.Price;
+        if (await PlanForPriceAsync(price?.Id, cancellationToken) is not { } plan) return null;
+
+        var paid = (await PaidChargesAsync(sub, cancellationToken)).Sum(c => c.Amount - c.AmountRefunded);
+        return (sub, new WithdrawalOffer(StripeSubscriptionRules.WithdrawalDeadline(sub.Created), paid, price?.Currency ?? _options.Currency, plan));
+    }
+
+    /// <summary>
+    /// Parte paga e não usada, calculada pelo próprio Stripe (pré-visualização da fatura de um cancelamento
+    /// imediato: já conta com descontos e mudanças de plano), mais crédito que o cliente ainda tivesse.
+    /// </summary>
+    private static async Task<long> UnusedAmountAsync(StripeSubscription sub, CancellationToken cancellationToken)
+    {
+        var preview = await new InvoiceService().CreatePreviewAsync(new InvoiceCreatePreviewOptions
+        {
+            Customer = sub.CustomerId,
+            Subscription = sub.Id,
+            SubscriptionDetails = new InvoiceSubscriptionDetailsOptions
+            {
+                CancelNow = true,
+                ProrationBehavior = "always_invoice"
+            }
+        }, null, cancellationToken);
+
+        var unused = -preview.Lines.Data.Where(l => l.Proration).Sum(l => l.Amount);
+        var customer = await new CustomerService().GetAsync(sub.CustomerId, null, null, cancellationToken);
+        return Math.Max(0, unused) + Math.Max(0, -customer.Balance);
+    }
+
+    /// <summary>Pagamentos feitos por esta subscrição, do mais recente para o mais antigo.</summary>
+    private static async Task<List<Charge>> PaidChargesAsync(StripeSubscription sub, CancellationToken cancellationToken)
+    {
+        var invoices = await new InvoiceService().ListAsync(new InvoiceListOptions
+        {
+            Subscription = sub.Id,
+            Status = "paid",
+            Limit = 100,
+            Expand = new List<string> { "data.charge" }
+        }, null, cancellationToken);
+        return invoices.Data.OrderByDescending(i => i.Created).Select(i => i.Charge).Where(c => c is { Paid: true }).ToList();
+    }
+
+    /// <summary>
+    /// Devolve até <paramref name="cents"/> aos cartões usados, começando pelo pagamento mais recente. Cada
+    /// reembolso leva o motivo na metadata: se já houver um igual (nova tentativa após uma falha), não repete.
+    /// </summary>
+    private async Task RefundAsync(StripeSubscription sub, long cents, string reason, CancellationToken cancellationToken)
+    {
+        var refunds = new RefundService();
+        foreach (var charge in await PaidChargesAsync(sub, cancellationToken))
+        {
+            if (cents <= 0) return;
+            var refundable = charge.Amount - charge.AmountRefunded;
+
+            if (charge.AmountRefunded > 0)
+            {
+                var done = await refunds.ListAsync(new RefundListOptions { Charge = charge.Id, Limit = 100 }, null, cancellationToken);
+                var same = done.Data.Where(x => x.Metadata != null && x.Metadata.GetValueOrDefault("finora_reason") == reason).Sum(x => x.Amount);
+                // Parcial já feito: o valor "por usar" muda a cada segundo, por isso dá-se por concluído.
+                if (same > 0 && refundable > 0 && cents != long.MaxValue) return;
+                cents -= same;
+            }
+
+            var amount = Math.Min(refundable, cents);
+            if (amount <= 0) continue;
+            await refunds.CreateAsync(new RefundCreateOptions
+            {
+                Charge = charge.Id,
+                Amount = amount,
+                Reason = "requested_by_customer",
+                Metadata = new Dictionary<string, string> { ["finora_reason"] = reason, ["subscription"] = sub.Id }
+            }, null, cancellationToken);
+            _logger.LogInformation("Refunded {Amount} on {ChargeId} ({Reason})", amount, charge.Id, reason);
+            cents -= amount;
+        }
+    }
+
+    private static async Task ExpireOpenCheckoutsAsync(string customerId, CancellationToken cancellationToken)
+    {
+        var service = new Stripe.Checkout.SessionService();
+        var open = await service.ListAsync(new Stripe.Checkout.SessionListOptions
+        {
+            Customer = customerId,
+            Status = "open",
+            Limit = 100
+        }, null, cancellationToken);
+
+        foreach (var session in open.Data)
+        {
+            try
+            {
+                await service.ExpireAsync(session.Id, null, null, cancellationToken);
+            }
+            catch (StripeException ex) when (ex.StripeError?.Type == "invalid_request_error")
+            {
+                // Concluída ou expirada entretanto — quem chama relê as subscrições a seguir.
+            }
+        }
+    }
+
+    private Task<string?> GetCustomerIdAsync(Guid householdId, CancellationToken cancellationToken) =>
+        _db.Households
+            .AsNoTracking()
+            .Where(h => h.Id == householdId && h.StripeCustomerId != null && h.StripeCustomerId != "")
+            .Select(h => h.StripeCustomerId)
+            .FirstOrDefaultAsync(cancellationToken);
 
     /// <summary>
     /// URL da página de confirmação do Stripe para trocar o plano/intervalo de uma subscrição existente.
@@ -185,6 +404,7 @@ public class StripeService : IStripeService
             {
                 Customer = customerId,
                 Configuration = configurationId,
+                Locale = Texts.Current,
                 ReturnUrl = $"{appBase}/subscription",
                 FlowData = new Stripe.BillingPortal.SessionFlowDataOptions
                 {
@@ -290,67 +510,18 @@ public class StripeService : IStripeService
         }
     }
 
-    private async Task ApplySubscriptionStateAsync(StripeSubscription sub, bool isDeleted, CancellationToken cancellationToken)
-    {
-        var householdId = await ResolveHouseholdIdAsync(sub, cancellationToken);
-        if (householdId == null)
-        {
-            _logger.LogWarning("Stripe subscription {SubId} could not be matched to a household", sub.Id);
-            return;
-        }
-
-        var inactive = isDeleted || sub.Status is "canceled" or "unpaid" or "incomplete_expired";
-        if (inactive)
-        {
-            await _subscriptionService.SyncStripeSubscriptionAsync(
-                householdId.Value, SubscriptionPlan.Free, SubscriptionStatus.Cancelled, null, cancellationToken);
-            return;
-        }
-
-        if (sub.Status is "active" or "trialing" or "past_due")
-        {
-            var plan = await PlanForPriceAsync(sub.Items?.Data?.FirstOrDefault()?.Price?.Id, cancellationToken);
-            if (plan == null)
-            {
-                _logger.LogWarning("Stripe subscription {SubId} has an unrecognised price", sub.Id);
-                return;
-            }
-
-            await _subscriptionService.SyncStripeSubscriptionAsync(
-                householdId.Value, plan.Value, SubscriptionStatus.Active, sub.Id, cancellationToken);
-        }
-    }
-
-    private async Task<Guid?> ResolveHouseholdIdAsync(StripeSubscription sub, CancellationToken cancellationToken)
-    {
-        if (sub.Metadata != null
-            && sub.Metadata.TryGetValue("householdId", out var raw)
-            && Guid.TryParse(raw, out var fromMeta))
-            return fromMeta;
-
-        if (!string.IsNullOrEmpty(sub.CustomerId))
-        {
-            var household = await _db.Households
-                .AsNoTracking()
-                .FirstOrDefaultAsync(h => h.StripeCustomerId == sub.CustomerId, cancellationToken);
-            if (household != null) return household.Id;
-        }
-
-        return null;
-    }
-
     private async Task<string> EnsureCustomerAsync(Guid householdId, CancellationToken cancellationToken)
     {
         var household = await _db.Households.FirstOrDefaultAsync(h => h.Id == householdId, cancellationToken)
             ?? throw new InvalidOperationException("Agregado não encontrado.");
 
-        if (household.StripeCustomerId is { Length: > 0 } existing)
+        if (household.StripeCustomerId is { Length: > 0 } existing && await CustomerExistsAsync(existing, cancellationToken))
             return existing;
 
         var user = await _db.Users
             .AsNoTracking()
             .Where(u => u.HouseholdId == householdId)
-            .OrderBy(u => u.CreatedAt)
+            .OrderBy(u => u.IsCoupleGuest).ThenBy(u => u.CreatedAt) // quem paga é quem convidou
             .FirstOrDefaultAsync(cancellationToken);
 
         var customer = await new CustomerService().CreateAsync(new CustomerCreateOptions
@@ -366,6 +537,23 @@ public class StripeService : IStripeService
         await _db.SaveChangesAsync(cancellationToken);
 
         return customer.Id;
+    }
+
+    /// <summary>
+    /// Falso se o cliente foi apagado ou é de outro modo do Stripe (ids de teste depois de passar a real) —
+    /// sem isto esses agregados ficavam sem conseguir subscrever.
+    /// </summary>
+    private static async Task<bool> CustomerExistsAsync(string customerId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var customer = await new CustomerService().GetAsync(customerId, null, null, cancellationToken);
+            return customer.Deleted != true;
+        }
+        catch (StripeException ex) when (ex.StripeError?.Code == "resource_missing")
+        {
+            return false;
+        }
     }
 
     private async Task<string> ResolvePriceIdAsync(SubscriptionPlan plan, BillingInterval interval, CancellationToken cancellationToken)

@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Finora.Application.Interfaces;
 using Finora.Application.Options;
 using Microsoft.Extensions.Options;
+using static Finora.Domain.Localization.Texts;
 
 namespace Finora.Infrastructure.Services;
 
@@ -25,72 +26,90 @@ public class PostmarkEmailService : IEmailService
         _options = options.Value;
     }
 
-    public Task SendCoupleInviteLinkAsync(string toEmail, string inviterDisplayName, string registerUrl, CancellationToken cancellationToken = default)
+    public Task SendCoupleInviteLinkAsync(string toEmail, string inviterDisplayName, string registerUrl, string language, CancellationToken cancellationToken = default)
     {
-        var subject = "Convite FinoraFlow — Junte-se ao seu agregado";
+        using var _ = Use(language);
         var name = WebUtility.HtmlEncode(inviterDisplayName);
         var body =
-            EmailTemplate.Paragraph("Olá,") +
-            EmailTemplate.Paragraph($"<strong>{name}</strong> convidou-o para partilhar o agregado no FinoraFlow. Faça a gestão das finanças do casal num só lugar.") +
-            EmailTemplate.Button("Aceitar convite", registerUrl) +
-            EmailTemplate.Muted("Se não esperava este email, pode ignorá-lo com segurança.");
-        var html = EmailTemplate.Render($"{inviterDisplayName} convidou-o para o agregado no FinoraFlow.", "Convite para o seu agregado", body);
-        var text = $"Olá,\n\n{inviterDisplayName} convidou-o para partilhar o agregado no FinoraFlow.\n\nAceitar convite: {registerUrl}\n";
-        return SendAsync(toEmail, subject, html, text, cancellationToken);
+            EmailTemplate.Paragraph(T("Olá,")) +
+            EmailTemplate.Paragraph(T("<strong>{0}</strong> convidou-o para partilhar o agregado no FinoraFlow. Faça a gestão das finanças do casal num só lugar.", name)) +
+            EmailTemplate.Button(T("Aceitar convite"), registerUrl) +
+            EmailTemplate.Muted(T("Se não esperava este email, pode ignorá-lo com segurança."));
+        var html = EmailTemplate.Render(T("{0} convidou-o para o agregado no FinoraFlow.", inviterDisplayName), T("Convite para o seu agregado"), body);
+        var text = $"{T("Olá,")}\n\n{T("{0} convidou-o para partilhar o agregado no FinoraFlow.", inviterDisplayName)}\n\n{T("Aceitar convite")}: {registerUrl}\n";
+        return SendAsync(toEmail, T("Convite FinoraFlow — Junte-se ao seu agregado"), html, text, cancellationToken);
     }
 
-    public Task SendCoupleInviteOtpAsync(string toEmail, string inviterDisplayName, string otpCode, CancellationToken cancellationToken = default)
+    public Task SendCoupleInviteOtpAsync(string toEmail, string inviterDisplayName, string otpCode, string enterCodeUrl, string language, CancellationToken cancellationToken = default)
     {
-        var subject = "Código FinoraFlow — Convite para agregado";
+        using var _ = Use(language);
         var name = WebUtility.HtmlEncode(inviterDisplayName);
         var body =
-            EmailTemplate.Paragraph("Olá,") +
-            EmailTemplate.Paragraph($"<strong>{name}</strong> convidou-o para partilhar o agregado no FinoraFlow. Use o código abaixo para confirmar.") +
+            EmailTemplate.Paragraph(T("Olá,")) +
+            EmailTemplate.Paragraph(T("<strong>{0}</strong> convidou-o para partilhar o agregado no FinoraFlow. Use o código abaixo para confirmar.", name)) +
             EmailTemplate.CodeBox(otpCode) +
-            EmailTemplate.Muted("O código expira em 15 minutos. Se não iniciou este convite, pode ignorar este email.");
-        var html = EmailTemplate.Render("O seu código de convite FinoraFlow.", "O seu código de convite", body);
-        var text = $"Olá,\n\n{inviterDisplayName} convidou-o para partilhar o agregado.\n\nCódigo: {otpCode}\n\nExpira em 15 minutos.\n";
-        return SendAsync(toEmail, subject, html, text, cancellationToken);
+            EmailTemplate.Button(T("Introduzir código"), enterCodeUrl) +
+            EmailTemplate.Muted(T("O código expira em 15 minutos. Se não iniciou este convite, pode ignorar este email."));
+        var html = EmailTemplate.Render(T("O seu código de convite FinoraFlow."), T("O seu código de convite"), body);
+        var text = $"{T("Olá,")}\n\n{T("{0} convidou-o para partilhar o agregado no FinoraFlow.", inviterDisplayName)}\n\n{T("Código: {0}", otpCode)}\n{T("Introduzir código")}: {enterCodeUrl}\n\n{T("Expira em 15 minutos.")}\n";
+        return SendAsync(toEmail, T("Código FinoraFlow — Convite para agregado"), html, text, cancellationToken);
     }
 
-    public Task SendPasswordResetLinkAsync(string toEmail, string resetUrl, CancellationToken cancellationToken = default)
+    public Task SendPasswordResetLinkAsync(string toEmail, string resetUrl, string language, CancellationToken cancellationToken = default)
     {
-        var subject = "FinoraFlow — Redefinir a sua palavra-passe";
+        using var _ = Use(language);
+        var note = T("Este link expira em 1 hora. Se não pediu esta alteração, ignore este email — a sua palavra-passe não será alterada.");
         var body =
-            EmailTemplate.Paragraph("Olá,") +
-            EmailTemplate.Paragraph("Recebemos um pedido para redefinir a palavra-passe da sua conta FinoraFlow. Clique no botão para escolher uma nova.") +
-            EmailTemplate.Button("Redefinir palavra-passe", resetUrl) +
-            EmailTemplate.Muted("Este link expira em 1 hora. Se não pediu esta alteração, ignore este email — a sua palavra-passe não será alterada.");
-        var html = EmailTemplate.Render("Redefina a palavra-passe da sua conta FinoraFlow.", "Redefinir a palavra-passe", body);
-        var text = $"Olá,\n\nRecebemos um pedido para redefinir a palavra-passe da sua conta FinoraFlow.\n\nRedefinir palavra-passe: {resetUrl}\n\nEste link expira em 1 hora. Se não pediu esta alteração, ignore este email.\n";
-        return SendAsync(toEmail, subject, html, text, cancellationToken);
+            EmailTemplate.Paragraph(T("Olá,")) +
+            EmailTemplate.Paragraph(T("Recebemos um pedido para redefinir a palavra-passe da sua conta FinoraFlow. Clique no botão para escolher uma nova.")) +
+            EmailTemplate.Button(T("Redefinir palavra-passe"), resetUrl) +
+            EmailTemplate.Muted(note);
+        var html = EmailTemplate.Render(T("Redefina a palavra-passe da sua conta FinoraFlow."), T("Redefinir a palavra-passe"), body);
+        var text = $"{T("Olá,")}\n\n{T("Recebemos um pedido para redefinir a palavra-passe da sua conta FinoraFlow.")}\n\n{T("Redefinir palavra-passe")}: {resetUrl}\n\n{note}\n";
+        return SendAsync(toEmail, T("FinoraFlow — Redefinir a sua palavra-passe"), html, text, cancellationToken);
     }
 
-    public Task SendEmailConfirmationLinkAsync(string toEmail, string confirmationUrl, CancellationToken cancellationToken = default)
+    public Task SendEmailConfirmationLinkAsync(string toEmail, string confirmationUrl, string language, CancellationToken cancellationToken = default)
     {
-        var subject = "FinoraFlow — Confirme o seu email";
+        using var _ = Use(language);
+        var intro = T("Bem-vindo ao FinoraFlow! Falta só um passo: confirme o seu email para ativar a conta.");
+        var note = T("Este link expira em 24 horas. Se não criou esta conta, pode ignorar este email.");
         var body =
-            EmailTemplate.Paragraph("Olá,") +
-            EmailTemplate.Paragraph("Bem-vindo ao FinoraFlow! Falta só um passo: confirme o seu email para ativar a conta.") +
-            EmailTemplate.Button("Confirmar email", confirmationUrl) +
-            EmailTemplate.Muted("Este link expira em 24 horas. Se não criou esta conta, pode ignorar este email.");
-        var html = EmailTemplate.Render("Confirme o seu email para ativar a conta FinoraFlow.", "Confirme o seu email", body);
-        var text = $"Olá,\n\nBem-vindo ao FinoraFlow! Confirme o seu email para ativar a conta.\n\nConfirmar email: {confirmationUrl}\n\nEste link expira em 24 horas. Se não criou esta conta, ignore este email.\n";
-        return SendAsync(toEmail, subject, html, text, cancellationToken);
+            EmailTemplate.Paragraph(T("Olá,")) +
+            EmailTemplate.Paragraph(intro) +
+            EmailTemplate.Button(T("Confirmar email"), confirmationUrl) +
+            EmailTemplate.Muted(note);
+        var html = EmailTemplate.Render(T("Confirme o seu email para ativar a conta FinoraFlow."), T("Confirme o seu email"), body);
+        var text = $"{T("Olá,")}\n\n{intro}\n\n{T("Confirmar email")}: {confirmationUrl}\n\n{note}\n";
+        return SendAsync(toEmail, T("FinoraFlow — Confirme o seu email"), html, text, cancellationToken);
     }
 
-    public Task SendSubscriptionConfirmationAsync(string toEmail, string planName, string manageUrl, CancellationToken cancellationToken = default)
+    public Task SendSubscriptionConfirmationAsync(string toEmail, string planName, string manageUrl, string language, CancellationToken cancellationToken = default)
     {
-        var plan = WebUtility.HtmlEncode(planName);
-        var subject = $"FinoraFlow — Subscrição {planName} ativada";
+        using var _ = Use(language);
+        var withdrawal = T("Tem 14 dias para desistir e receber de volta tudo o que pagou, na página da subscrição.");
+        var active = T("A sua subscrição {0} no FinoraFlow está ativa.", planName);
+        var note = T("Pode gerir ou cancelar a subscrição a qualquer momento na página de subscrição. Ao cancelar, mantém o acesso até ao fim do período já pago.");
         var body =
-            EmailTemplate.Paragraph("Olá,") +
-            EmailTemplate.Paragraph($"A sua subscrição <strong>{plan}</strong> está ativa. Obrigado por escolher o FinoraFlow — já tem acesso a tudo o que o plano inclui.") +
-            EmailTemplate.Button("Ver a minha subscrição", manageUrl) +
-            EmailTemplate.Muted("Pode gerir ou cancelar a subscrição a qualquer momento na página de subscrição. Ao cancelar, mantém o acesso até ao fim do período já pago.");
-        var html = EmailTemplate.Render($"A sua subscrição {planName} no FinoraFlow está ativa.", "Subscrição ativada", body);
-        var text = $"Olá,\n\nA sua subscrição {planName} está ativa. Obrigado por escolher o FinoraFlow.\n\nVer a minha subscrição: {manageUrl}\n\nPode gerir ou cancelar a qualquer momento; ao cancelar mantém o acesso até ao fim do período já pago.\n";
-        return SendAsync(toEmail, subject, html, text, cancellationToken);
+            EmailTemplate.Paragraph(T("Olá,")) +
+            EmailTemplate.Paragraph(T("A sua subscrição <strong>{0}</strong> está ativa. Obrigado por escolher o FinoraFlow — já tem acesso a tudo o que o plano inclui.", WebUtility.HtmlEncode(planName))) +
+            EmailTemplate.Paragraph(withdrawal) +
+            EmailTemplate.Button(T("Ver a minha subscrição"), manageUrl) +
+            EmailTemplate.Muted(note);
+        var html = EmailTemplate.Render(active, T("Subscrição ativada"), body);
+        var text = $"{T("Olá,")}\n\n{active}\n\n{withdrawal}\n\n{T("Ver a minha subscrição")}: {manageUrl}\n\n{note}\n";
+        return SendAsync(toEmail, T("FinoraFlow — Subscrição {0} ativada", planName), html, text, cancellationToken);
+    }
+
+    public Task SendWithdrawalConfirmationAsync(string toEmail, string planName, decimal amount, string currency, string language, CancellationToken cancellationToken = default)
+    {
+        using var _ = Use(language);
+        var done = T("Recebemos a sua desistência da subscrição {0} em {1}. O plano terminou e já não será cobrado.", planName, DateTime.UtcNow.ToString("dd/MM/yyyy"));
+        var refund = T("Vamos devolver {0} para o meio de pagamento que usou. O dinheiro costuma chegar em 5 a 10 dias úteis.", MonthlyReportGenerationService.Money(amount, currency));
+        var note = T("Os seus dados continuam na conta, no plano Free. Guarde este email como comprovativo.");
+        var body = EmailTemplate.Paragraph(T("Olá,")) + EmailTemplate.Paragraph(WebUtility.HtmlEncode(done)) + EmailTemplate.Paragraph(WebUtility.HtmlEncode(refund)) + EmailTemplate.Muted(note);
+        var html = EmailTemplate.Render(refund, T("Desistência confirmada"), body);
+        return SendAsync(toEmail, T("FinoraFlow — Desistência da subscrição confirmada"), html, $"{T("Olá,")}\n\n{done}\n\n{refund}\n\n{note}\n", cancellationToken);
     }
 
     private async Task SendAsync(string to, string subject, string htmlBody, string textBody, CancellationToken cancellationToken)

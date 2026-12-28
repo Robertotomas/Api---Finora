@@ -12,13 +12,16 @@ public class CoupleInvitationsController : ControllerBase
 {
     private readonly ICoupleInvitationService _coupleInvitationService;
     private readonly IAuthService _authService;
+    private readonly ILogger<CoupleInvitationsController> _logger;
 
     public CoupleInvitationsController(
         ICoupleInvitationService coupleInvitationService,
-        IAuthService authService)
+        IAuthService authService,
+        ILogger<CoupleInvitationsController> logger)
     {
         _coupleInvitationService = coupleInvitationService;
         _authService = authService;
+        _logger = logger;
     }
 
     private Guid? UserId
@@ -63,6 +66,24 @@ public class CoupleInvitationsController : ControllerBase
         }
     }
 
+    /// <summary>A app chama isto ao sair da página dos planos: se tem Couple e ainda não convidou, cria o lembrete.</summary>
+    [HttpPost("remind")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Remind(
+        [FromServices] IHouseholdService households,
+        [FromServices] INotificationGenerationService notifications,
+        CancellationToken cancellationToken)
+    {
+        if (UserId is not { } uid)
+            return Unauthorized();
+
+        var household = await households.GetOrCreateForUserAsync(uid, cancellationToken);
+        if (household != null)
+            await notifications.RemindCoupleInviteAsync(household.Id, cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>Validate invite token before registration (public).</summary>
     [HttpGet("validate")]
     [AllowAnonymous]
@@ -101,6 +122,11 @@ public class CoupleInvitationsController : ControllerBase
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { message = ex.Message });
+        }
+        catch (Stripe.StripeException ex)
+        {
+            _logger.LogError(ex, "Stripe cancellation failed; joining the couple aborted");
+            return StatusCode(StatusCodes.Status502BadGateway, new { code = "STRIPE_ERROR", message = "Não foi possível cancelar a subscrição no Stripe. Nada foi alterado; tente novamente." });
         }
     }
 }

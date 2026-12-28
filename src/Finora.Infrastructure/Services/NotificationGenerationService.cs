@@ -52,12 +52,50 @@ public class NotificationGenerationService : INotificationGenerationService
                 await CheckMonthCloseAsync(hid, localNow, cancellationToken);
                 await CheckMonthlyPlanReminderAsync(hid, localNow, cancellationToken);
                 await CheckSubscriptionExpiredAsync(hid, DateTime.UtcNow, cancellationToken);
+                // Rede de segurança para quem fecha o separador em vez de sair da página dos planos.
+                await RemindCoupleInviteAsync(hid, cancellationToken);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Notification generation failed for household {HouseholdId}.", hid);
             }
         }
+    }
+
+    public async Task RemindCoupleInviteAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        var subscriptionId = await _db.Subscriptions
+            .AsNoTracking()
+            .Where(s => s.HouseholdId == householdId && s.Status == SubscriptionStatus.Active && s.Plan == SubscriptionPlan.Couple)
+            .Select(s => (Guid?)s.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (subscriptionId == null) return;
+
+        var members = await _userRepo.GetByHouseholdIdAsync(householdId, cancellationToken);
+        if (members.Count != 1) return;
+        var user = members[0];
+
+        // Já convidou (pendente) ou já teve parceiro (aceite): não insistir, sobretudo depois de uma separação.
+        var now = DateTime.UtcNow;
+        var hasInvited = await _db.CoupleInvitations.AnyAsync(i => i.InviterUserId == user.Id
+            && (i.Status == CoupleInvitationStatus.Accepted
+                || (i.Status == CoupleInvitationStatus.Pending && i.ExpiresAt > now)), cancellationToken);
+        if (hasInvited) return;
+
+        var dedupKey = $"couple-invite-reminder:{subscriptionId}";
+        if (await _notificationRepo.ExistsByDeduplicationKeyAsync(dedupKey, cancellationToken)) return;
+
+        await _notificationRepo.AddAsync(new Notification
+        {
+            Id = Guid.NewGuid(),
+            HouseholdId = householdId,
+            UserId = user.Id,
+            Type = NotificationType.CoupleInviteReminder,
+            Message = "O seu plano Couple está ativo. Convide o seu parceiro para partilharem o agregado.",
+            RedirectUrl = "/subscription?invite=partner",
+            DeduplicationKey = dedupKey,
+            CreatedAt = now
+        }, cancellationToken);
     }
 
     private async Task<DateTime> ResolveLocalNowAsync(Guid householdId, CancellationToken ct)
@@ -160,7 +198,7 @@ public class NotificationGenerationService : INotificationGenerationService
             Id = Guid.NewGuid(),
             HouseholdId = householdId,
             Type = NotificationType.MonthClose,
-            Message = $"O resumo de {MonthNames[prevMonth]} está disponível. Consulta em Relatórios.",
+            Message = $"O resumo de {MonthNames[prevMonth]} está disponível. Consulte em Relatórios.",
             RedirectUrl = "/reports",
             DeduplicationKey = dedupKey,
             CreatedAt = DateTime.UtcNow

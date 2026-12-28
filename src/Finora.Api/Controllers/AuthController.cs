@@ -51,7 +51,7 @@ public class AuthController : ControllerBase
             // Convite de casal: email já confirmado → devolve a sessão.
             return Ok(result.Auth);
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("already exists") || ex.Message.Contains("Convite"))
+        catch (InvalidOperationException ex) when (ex.Message.Contains("Já existe") || ex.Message.Contains("Convite"))
         {
             return BadRequest(new { message = ex.Message });
         }
@@ -273,6 +273,20 @@ public class AuthController : ControllerBase
 
         var dto = await _authService.UpdateProfileAsync(userId, request, cancellationToken);
         return dto == null ? NotFound() : Ok(dto);
+    }
+
+    /// <summary>Set the account language (app, emails and reports).</summary>
+    [HttpPut("language")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> SetLanguage([FromBody] SetLanguageRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
+
+        await _authService.SetLanguageAsync(userId, request.Language, cancellationToken);
+        return NoContent();
     }
 
     private bool TryGetUserId(out Guid userId)

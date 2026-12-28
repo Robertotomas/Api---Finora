@@ -46,4 +46,7 @@ public interface IAuthService
     /// <see cref="InvalidOperationException"/> se o token for inválido, expirado ou já usado.
     /// </summary>
     Task ConfirmEmailAsync(string rawToken, CancellationToken cancellationToken = default);
+
+    /// <summary>Idioma da conta ("pt"/"en"): app, emails e relatórios.</summary>
+    Task SetLanguageAsync(Guid userId, string language, CancellationToken cancellationToken = default);
 }

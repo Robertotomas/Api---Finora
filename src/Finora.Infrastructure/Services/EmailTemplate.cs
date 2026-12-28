@@ -1,4 +1,5 @@
 using System.Net;
+using static Finora.Domain.Localization.Texts;
 
 namespace Finora.Infrastructure.Services;
 
@@ -20,7 +21,7 @@ internal static class EmailTemplate
         var head = WebUtility.HtmlEncode(heading);
         return $$"""
 <!DOCTYPE html>
-<html lang="pt">
+<html lang="{{Current}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -43,8 +44,8 @@ internal static class EmailTemplate
             <td style="padding:24px 40px 32px 40px;">
               <div style="height:1px;background-color:#eef2f6;line-height:1px;font-size:0;margin-bottom:20px;">&nbsp;</div>
               <p style="margin:0;font-family:{{FontStack}};font-size:12px;line-height:1.6;color:#94a3b8;">
-                FinoraFlow · As suas finanças, sob controlo.<br>
-                Este é um email automático — por favor não respondas a esta mensagem.
+                FinoraFlow · {{T("As suas finanças, sob controlo.")}}<br>
+                {{T("Este é um email automático — por favor não responda a esta mensagem.")}}
               </p>
             </td>
           </tr>

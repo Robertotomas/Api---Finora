@@ -6,7 +6,13 @@ namespace Finora.Domain.Entities;
 public class Household : BaseEntity
 {
     public HouseholdType Type { get; set; }
+    /// <summary>
+    /// Nome escolhido pelo utilizador. Vazio (ou o antigo "X's Household") = por defeito: mostram-se os nomes dos membros.
+    /// </summary>
     public string Name { get; set; } = string.Empty;
+
+    /// <summary>O nome escolhido, ou vazio se ainda é o nome por defeito.</summary>
+    public string CustomName => Name.EndsWith("'s Household", StringComparison.Ordinal) ? string.Empty : Name;
 
     /// <summary>When on Free with more than one account, only this account accepts new activity until the user upgrades or removes accounts.</summary>
     public Guid? PrimaryAccountId { get; set; }

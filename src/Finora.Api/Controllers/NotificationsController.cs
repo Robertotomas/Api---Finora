@@ -1,3 +1,4 @@
+using Finora.Domain.Localization;
 using Finora.Api.Extensions;
 using Finora.Application.DTOs.Notification;
 using Finora.Application.Interfaces;
@@ -50,7 +51,7 @@ public class NotificationsController : ControllerBase
         {
             Id = n.Id,
             Type = (int)n.Type,
-            Message = n.Message,
+            Message = Texts.Localize(n.Message), // guardada em português; cada membro lê no seu idioma
             RedirectUrl = n.RedirectUrl,
             IsRead = n.IsRead,
             CreatedAt = n.CreatedAt

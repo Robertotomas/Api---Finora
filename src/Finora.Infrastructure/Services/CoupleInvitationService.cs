@@ -18,6 +18,7 @@ public class CoupleInvitationService : ICoupleInvitationService
     private readonly IUserRepository _userRepository;
     private readonly IHouseholdRepository _householdRepository;
     private readonly ISubscriptionService _subscriptionService;
+    private readonly IStripeService _stripeService;
     private readonly IAccountRepository _accountRepository;
     private readonly ITransactionRepository _transactionRepository;
     private readonly IRecurringTransactionRepository _recurringTransactionRepository;
@@ -33,6 +34,7 @@ public class CoupleInvitationService : ICoupleInvitationService
         IUserRepository userRepository,
         IHouseholdRepository householdRepository,
         ISubscriptionService subscriptionService,
+        IStripeService stripeService,
         IAccountRepository accountRepository,
         ITransactionRepository transactionRepository,
         IRecurringTransactionRepository recurringTransactionRepository,
@@ -47,6 +49,7 @@ public class CoupleInvitationService : ICoupleInvitationService
         _userRepository = userRepository;
         _householdRepository = householdRepository;
         _subscriptionService = subscriptionService;
+        _stripeService = stripeService;
         _accountRepository = accountRepository;
         _transactionRepository = transactionRepository;
         _recurringTransactionRepository = recurringTransactionRepository;
@@ -91,7 +94,7 @@ public class CoupleInvitationService : ICoupleInvitationService
 
         var expiresAt = DateTime.UtcNow.AddDays(InvitationValidDays);
 
-        if (await _userRepository.ExistsByEmailAsync(emailNorm, cancellationToken))
+        if (await _userRepository.GetByEmailAsync(emailNorm, cancellationToken) is { } invitee)
         {
             var otp = InviteTokenHelper.GenerateOtp();
             var otpHash = InviteTokenHelper.Hash(otp);
@@ -112,7 +115,9 @@ public class CoupleInvitationService : ICoupleInvitationService
                 CreatedAt = DateTime.UtcNow
             };
 
-            await _emailService.SendCoupleInviteOtpAsync(emailNorm, inviterName, otp, cancellationToken);
+            // Abre a app já na janela do código (SubscriptionView); sem sessão, passa primeiro pelo login.
+            var enterCodeUrl = $"{_appOptions.PublicBaseUrl.TrimEnd('/')}/subscription?invite=code";
+            await _emailService.SendCoupleInviteOtpAsync(emailNorm, inviterName, otp, enterCodeUrl, invitee.Language, cancellationToken);
             await _invitationRepository.AddAsync(invitation, cancellationToken);
         }
         else
@@ -137,7 +142,8 @@ public class CoupleInvitationService : ICoupleInvitationService
 
             var baseUrl = _appOptions.PublicBaseUrl.TrimEnd('/');
             var registerUrl = $"{baseUrl}/register?invite={Uri.EscapeDataString(rawToken)}";
-            await _emailService.SendCoupleInviteLinkAsync(emailNorm, inviterName, registerUrl, cancellationToken);
+            // Ainda sem conta: o melhor palpite é o idioma de quem convida.
+            await _emailService.SendCoupleInviteLinkAsync(emailNorm, inviterName, registerUrl, inviter.Language, cancellationToken);
             await _invitationRepository.AddAsync(invitation, cancellationToken);
         }
     }
@@ -171,7 +177,7 @@ public class CoupleInvitationService : ICoupleInvitationService
         {
             Valid = true,
             InviterName = inviterName,
-            HouseholdName = inv.InviterHousehold?.Name ?? string.Empty,
+            HouseholdName = inv.InviterHousehold?.CustomName ?? string.Empty,
             InviteeEmailMasked = InviteTokenHelper.MaskEmail(inv.InviteeEmail)
         };
     }
@@ -243,7 +249,7 @@ public class CoupleInvitationService : ICoupleInvitationService
             ?? throw new InvalidOperationException("Código inválido ou expirado.");
 
         if (inv.InviterHouseholdId == user.HouseholdId)
-            throw new InvalidOperationException("Já pertences a este agregado.");
+            throw new InvalidOperationException("Já pertence a este agregado.");
 
         var plan = await _subscriptionService.GetActivePlanAsync(inv.InviterHouseholdId, cancellationToken);
         if (plan != SubscriptionPlan.Couple)
@@ -262,6 +268,10 @@ public class CoupleInvitationService : ICoupleInvitationService
         if (soleInMine.Count != 1)
             throw new InvalidOperationException(
                 "Só pode aceitar o convite se for o único membro do seu agregado atual.");
+
+        // O agregado antigo é apagado a seguir; uma subscrição própria (ex.: Pro) ficaria a cobrar para sempre,
+        // sem nenhum agregado por onde a gerir. Devolve-se a parte não usada. Se o Stripe falhar, a adesão não avança.
+        await _stripeService.CancelWithUnusedRefundAsync(oldHouseholdId, cancellationToken);
 
         if (migratePersonalData)
         {

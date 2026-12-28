@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Finora.Domain.Localization;
 
 namespace Finora.Api.Middleware;
 
@@ -43,7 +44,7 @@ public class ExceptionHandlingMiddleware
 
         var response = new
         {
-            message,
+            message = Texts.Localize(message),
             statusCode = (int)statusCode
         };
 

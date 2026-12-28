@@ -46,6 +46,7 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.Name).HasMaxLength(200);
             entity.Property(e => e.Type).HasConversion<int>();
             entity.Property(e => e.StripeCustomerId).HasMaxLength(255);
+            entity.Ignore(e => e.CustomName);
 
             entity.HasOne(e => e.PrimaryAccount)
                 .WithMany()
@@ -74,6 +75,7 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.LastName).HasMaxLength(100);
             entity.Property(e => e.Gender).HasConversion<int>().IsRequired(false);
             entity.Property(e => e.TimeZoneId).HasMaxLength(100);
+            entity.Property(e => e.Language).HasMaxLength(5).HasDefaultValue("pt");
 
             entity.HasOne(e => e.Household)
                 .WithMany(h => h.Users)
