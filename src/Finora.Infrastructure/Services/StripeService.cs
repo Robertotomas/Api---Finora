@@ -356,7 +356,8 @@ public class StripeService : IStripeService
         var customer = await new CustomerService().CreateAsync(new CustomerCreateOptions
         {
             Email = user?.Email,
-            Name = string.IsNullOrWhiteSpace(household.Name) ? user?.Email : household.Name,
+            // O cliente vê este nome no portal e nas faturas: o da pessoa, não o do agregado.
+            Name = $"{user?.FirstName} {user?.LastName}".Trim() is { Length: > 0 } fullName ? fullName : user?.Email,
             Metadata = new Dictionary<string, string> { ["householdId"] = householdId.ToString() }
         }, null, cancellationToken);
 
@@ -424,7 +425,9 @@ public class StripeService : IStripeService
         {
             product = await new ProductService().CreateAsync(new ProductCreateOptions
             {
-                Name = plan == SubscriptionPlan.Couple ? "Finora Couple" : "Finora Pro",
+                Name = StripePriceCatalog.ProductName(plan),
+                Description = StripePriceCatalog.ProductDescription(plan),
+                Images = new List<string> { StripePriceCatalog.ProductImageUrl },
                 Metadata = new Dictionary<string, string> { ["finora_plan"] = planKey }
             }, null, cancellationToken);
         }

@@ -19,6 +19,27 @@ public static class StripePriceCatalog
         _ => throw new ArgumentOutOfRangeException(nameof(plan), plan, "Only paid plans are sold via Stripe.")
     };
 
+    /// <summary>Nome do produto que o cliente vê no pagamento, no portal e nas faturas do Stripe.</summary>
+    public static string ProductName(SubscriptionPlan plan) => plan switch
+    {
+        SubscriptionPlan.Pro => "FinoraFlow Pro",
+        SubscriptionPlan.Couple => "FinoraFlow Couple",
+        _ => throw new ArgumentOutOfRangeException(nameof(plan), plan, "Only paid plans are sold via Stripe.")
+    };
+
+    public static string ProductDescription(SubscriptionPlan plan) => plan switch
+    {
+        SubscriptionPlan.Pro => "Todas as funcionalidades, para uma pessoa.",
+        SubscriptionPlan.Couple => "Todas as funcionalidades, para duas pessoas no mesmo agregado.",
+        _ => throw new ArgumentOutOfRangeException(nameof(plan), plan, "Only paid plans are sold via Stripe.")
+    };
+
+    /// <summary>
+    /// Imagem do produto (sem ela o Stripe mostra um quadrado de cor vazio). Tem de ser um URL público —
+    /// o Stripe vai buscá-la, por isso não pode depender do PublicBaseUrl (localhost em desenvolvimento).
+    /// </summary>
+    public const string ProductImageUrl = "https://finoraflow.com/icon-512.png";
+
     public static string IntervalKey(BillingInterval interval) => interval switch
     {
         BillingInterval.Monthly => "monthly",
