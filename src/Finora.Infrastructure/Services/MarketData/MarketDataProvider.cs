@@ -97,7 +97,7 @@ public class MarketDataProvider : IMarketDataProvider
                     Name: Str(item, "instrument_name"),
                     Exchange: Str(item, "exchange"),
                     MicCode: mic,
-                    Currency: string.IsNullOrWhiteSpace(Str(item, "currency")) ? "EUR" : Str(item, "currency"),
+                    Currency: MinorUnits.Normalize(Str(item, "currency")).Currency, // Londres "GBp" → GBP
                     Type: MapType(Str(item, "instrument_type")),
                     ProviderSymbol: providerSymbol));
 
@@ -169,6 +169,9 @@ public class MarketDataProvider : IMarketDataProvider
             var first = result.EnumerateArray().FirstOrDefault();
             if (first.ValueKind != JsonValueKind.Object) return Array.Empty<PricePoint>();
 
+            // Bolsas cotadas em subunidades (Londres em pence) → preço na moeda principal, como na cotação.
+            var divisor = first.TryGetProperty("meta", out var meta) ? MinorUnits.Normalize(Str(meta, "currency")).Divisor : 1m;
+
             if (!first.TryGetProperty("timestamp", out var ts) || ts.ValueKind != JsonValueKind.Array) return Array.Empty<PricePoint>();
             if (!first.TryGetProperty("indicators", out var indicators)) return Array.Empty<PricePoint>();
             if (!indicators.TryGetProperty("quote", out var quoteArr) || quoteArr.ValueKind != JsonValueKind.Array) return Array.Empty<PricePoint>();
@@ -185,7 +188,7 @@ public class MarketDataProvider : IMarketDataProvider
                 if (times[i].ValueKind != JsonValueKind.Number) continue;
                 if (!TryDecimal(closeList[i], out var close)) continue; // nulls (feriados) saltam
                 var d = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(times[i].GetInt64()).UtcDateTime);
-                points.Add(new PricePoint(d, close));
+                points.Add(new PricePoint(d, close / divisor));
             }
 
             IReadOnlyList<PricePoint> ordered = points.OrderBy(p => p.Date).ToList();
@@ -286,9 +289,7 @@ public class MarketDataProvider : IMarketDataProvider
                 !TryDecimal(priceEl, out var price))
                 return null;
 
-            var currency = meta.TryGetProperty("currency", out var curEl) && curEl.ValueKind == JsonValueKind.String
-                ? curEl.GetString() ?? "EUR"
-                : "EUR";
+            var (currency, divisor) = MinorUnits.Normalize(Str(meta, "currency"));
 
             var asOf = DateTime.UtcNow;
             if (meta.TryGetProperty("regularMarketTime", out var t) && t.ValueKind == JsonValueKind.Number)
@@ -308,7 +309,7 @@ public class MarketDataProvider : IMarketDataProvider
             var longName = Str(meta, "longName");
             if (string.IsNullOrWhiteSpace(longName)) longName = Str(meta, "shortName");
 
-            return new MarketQuote(providerSymbol, price, currency, asOf, previousClose,
+            return new MarketQuote(providerSymbol, price / divisor, currency, asOf, previousClose / divisor,
                 string.IsNullOrWhiteSpace(longName) ? null : longName.Trim());
         }
         catch (Exception ex)

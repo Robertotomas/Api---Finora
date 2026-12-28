@@ -22,6 +22,8 @@ public record InvestmentHoldingDto
 
     /// <summary>Preço atual em cache (na moeda do instrumento). Null se ainda não foi obtido.</summary>
     public decimal? CurrentPrice { get; init; }
+    /// <summary>Moeda da cotação (CurrentPrice/PreviousClose); pode diferir da moeda do extrato.</summary>
+    public string PriceCurrency { get; init; } = "EUR";
     public DateTime? PriceAsOf { get; init; }
 
     /// <summary>Valores já convertidos para EUR (para o património).</summary>
