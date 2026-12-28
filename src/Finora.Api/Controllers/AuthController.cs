@@ -15,10 +15,12 @@ namespace Finora.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly IAuthService _authService;
+    private readonly IBackgroundTaskQueue _backgroundTasks;
 
-    public AuthController(IAuthService authService)
+    public AuthController(IAuthService authService, IBackgroundTaskQueue backgroundTasks)
     {
         _authService = authService;
+        _backgroundTasks = backgroundTasks;
     }
 
     /// <summary>
@@ -98,7 +100,12 @@ public class AuthController : ControllerBase
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
 
-        await _authService.RequestPasswordResetAsync(request.Email, cancellationToken);
+        // Tudo em segundo plano (incl. procurar a conta): o tempo de resposta não revela se o email existe.
+        var email = request.Email;
+        if (!_backgroundTasks.TryEnqueue("pedido de recuperação de password",
+                (services, ct) => services.GetRequiredService<IAuthService>().RequestPasswordResetAsync(email, ct)))
+            await _authService.RequestPasswordResetAsync(email, cancellationToken);
+
         return Ok(new { message = "Se existir uma conta com esse email, enviámos um link para redefinir a palavra-passe." });
     }
 
@@ -162,7 +169,12 @@ public class AuthController : ControllerBase
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
 
-        await _authService.RequestEmailConfirmationAsync(request.Email, cancellationToken);
+        // Em segundo plano pelo mesmo motivo do forgot-password (sem enumeração por tempo de resposta).
+        var email = request.Email;
+        if (!_backgroundTasks.TryEnqueue("reenvio da confirmação de email",
+                (services, ct) => services.GetRequiredService<IAuthService>().RequestEmailConfirmationAsync(email, ct)))
+            await _authService.RequestEmailConfirmationAsync(email, cancellationToken);
+
         return Ok(new { message = "Se a conta existir e ainda não estiver confirmada, enviámos um novo email de confirmação." });
     }
 

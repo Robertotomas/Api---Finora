@@ -15,6 +15,9 @@ public interface IRecurringTransactionService
         Guid householdId, Guid userId, int startYear, int startMonth, int endYear, int endMonth, CancellationToken cancellationToken = default);
     Task<RecurringTransactionDto?> CreateAsync(CreateRecurringTransactionRequest request, Guid householdId, Guid userId, CancellationToken cancellationToken = default);
     Task<RecurringTransactionDto?> UpdateAsync(Guid id, UpdateRecurringTransactionRequest request, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Versões da série desta recorrente (mais antiga primeiro) — "Histórico de valores".</summary>
+    Task<IReadOnlyList<RecurringTransactionDto>> GetHistoryAsync(Guid id, Guid userId, CancellationToken cancellationToken = default);
     /// <summary>Stops the recurring from this month onward (sets EndMonth/EndYear).</summary>
     Task<bool> RemoveFromMonthAsync(Guid id, int year, int month, Guid userId, CancellationToken cancellationToken = default);
 }

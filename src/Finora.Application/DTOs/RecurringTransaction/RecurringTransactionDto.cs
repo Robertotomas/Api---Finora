@@ -22,4 +22,6 @@ public record RecurringTransactionDto
     public int StartYear { get; init; }
     public int? EndMonth { get; init; }
     public int? EndYear { get; init; }
+    /// <summary>Série de versões (o próprio Id se nunca foi dividida). Ver "Histórico de valores".</summary>
+    public Guid SeriesId { get; init; }
 }

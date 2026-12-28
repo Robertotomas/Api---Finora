@@ -826,6 +826,9 @@ namespace Finora.Infrastructure.Migrations
                     b.Property<Guid?>("ResponsibleUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("SeriesId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("StartMonth")
                         .HasColumnType("integer");
 
@@ -847,6 +850,8 @@ namespace Finora.Infrastructure.Migrations
                     b.HasIndex("HouseholdId");
 
                     b.HasIndex("ResponsibleUserId");
+
+                    b.HasIndex("SeriesId");
 
                     b.ToTable("RecurringTransactions");
                 });
@@ -1017,7 +1022,7 @@ namespace Finora.Infrastructure.Migrations
 
                     b.HasIndex("DestinationAccountId");
 
-                    b.HasIndex("HouseholdId");
+                    b.HasIndex("HouseholdId", "Date");
 
                     b.ToTable("Transactions");
                 });

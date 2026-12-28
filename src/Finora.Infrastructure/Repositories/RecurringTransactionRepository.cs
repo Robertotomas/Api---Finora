@@ -28,6 +28,13 @@ public class RecurringTransactionRepository : IRecurringTransactionRepository
             .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<RecurringTransaction>> GetSeriesTrackedAsync(Guid householdId, Guid seriesId, CancellationToken cancellationToken = default)
+    {
+        return await _context.RecurringTransactions
+            .Where(r => r.HouseholdId == householdId && (r.Id == seriesId || r.SeriesId == seriesId))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<RecurringTransaction>> GetByHouseholdAsync(Guid householdId, CancellationToken cancellationToken = default)
     {
         return await _context.RecurringTransactions

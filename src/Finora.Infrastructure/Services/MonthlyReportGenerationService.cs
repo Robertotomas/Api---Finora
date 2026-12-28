@@ -128,7 +128,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
                     {
                         // Stale layout → re-render in place with the current template.
                         _logger.LogInformation("Report {Year}-{Month:00} on old template (v{Old} < v{Cur}), re-rendering...", reportYear, reportMonth, existing.TemplateVersion, CurrentTemplateVersion);
-                        await RegenerateReportAsync(existing.Id, householdId, anchorUser.Id, cancellationToken);
+                        await RegenerateReportAsync(existing.Id, householdId, anchorUser.Id, maxRenderWait: null, cancellationToken);
                         _logger.LogInformation("Re-rendered report for household {HouseholdId}: {Year}-{Month:00}", householdId, reportYear, reportMonth);
                     }
                     else
@@ -185,7 +185,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         var relativePath = $"reports/{householdId:N}/{fileName}";
 
         var html = BuildHtmlDocument(dashboard, year, month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
-        var pdfBytes = await RenderPdfAsync(html, cancellationToken);
+        var pdfBytes = await RenderGate.Shared.RunAsync(() => RenderPdfAsync(html, cancellationToken), maxWait: null, cancellationToken);
 
         await _fileStorage.UploadAsync(relativePath, pdfBytes, "application/pdf", cancellationToken);
 
@@ -219,6 +219,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         Guid reportId,
         Guid householdId,
         Guid actingUserId,
+        TimeSpan? maxRenderWait,
         CancellationToken cancellationToken = default)
     {
         var report = await _monthlyReportRepository.GetByIdAsync(reportId, cancellationToken);
@@ -242,7 +243,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         var extras = await BuildExtrasAsync(householdId, actingUserId, report.Year, report.Month, dashboard, cancellationToken);
 
         var html = BuildHtmlDocument(dashboard, report.Year, report.Month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
-        var pdfBytes = await RenderPdfAsync(html, cancellationToken);
+        var pdfBytes = await RenderGate.Shared.RunAsync(() => RenderPdfAsync(html, cancellationToken), maxRenderWait, cancellationToken);
         await _fileStorage.UploadAsync(report.FileRelativePath, pdfBytes, "application/pdf", cancellationToken);
 
         var generatedAt = DateTime.UtcNow;

@@ -13,10 +13,13 @@ public interface IMonthlyReportGenerationService
         CancellationToken cancellationToken = default);
 
     /// <summary>Regenerates the PDF for an existing report (e.g. after transactions changed).</summary>
+    /// <param name="maxRenderWait">Espera máxima pela vez no gerador de PDFs (um de cada vez); null = sem limite.</param>
+    /// <exception cref="Finora.Application.Exceptions.ReportRendererBusyException">Se a vez não chegar a tempo.</exception>
     Task<MonthlyReportListItemDto?> RegenerateReportAsync(
         Guid reportId,
         Guid householdId,
         Guid actingUserId,
+        TimeSpan? maxRenderWait,
         CancellationToken cancellationToken = default);
 
     /// <summary>Scheduler entry: generates due reports for Pro/Couple households on day 1 (per user timezone).</summary>

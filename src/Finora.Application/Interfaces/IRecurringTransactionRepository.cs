@@ -7,6 +7,9 @@ public interface IRecurringTransactionRepository
 {
     Task<RecurringTransaction?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<RecurringTransaction?> GetByIdTrackedAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Todas as versões (com tracking) de uma série: Id == seriesId ou SeriesId == seriesId.</summary>
+    Task<IReadOnlyList<RecurringTransaction>> GetSeriesTrackedAsync(Guid householdId, Guid seriesId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RecurringTransaction>> GetByHouseholdAsync(Guid householdId, CancellationToken cancellationToken = default);
     /// <summary>Text search over description/entity name (plus matching categories) for the household.</summary>
     Task<IReadOnlyList<RecurringTransaction>> SearchAsync(Guid householdId, string query, IReadOnlyCollection<TransactionCategory> categories, int limit, CancellationToken cancellationToken = default);

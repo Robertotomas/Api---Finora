@@ -10,6 +10,7 @@ using Finora.Domain.Entities;
 using Finora.Domain.Enums;
 using Finora.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -22,6 +23,7 @@ public class AuthService : IAuthService
     private readonly ISubscriptionRepository _subscriptionRepository;
     private readonly ICoupleInvitationService _coupleInvitationService;
     private readonly IEmailService _emailService;
+    private readonly IBackgroundTaskQueue _backgroundTasks;
     private readonly ApplicationDbContext _dbContext;
     private readonly JwtOptions _jwtOptions;
     private readonly AppOptions _appOptions;
@@ -38,6 +40,7 @@ public class AuthService : IAuthService
         ISubscriptionRepository subscriptionRepository,
         ICoupleInvitationService coupleInvitationService,
         IEmailService emailService,
+        IBackgroundTaskQueue backgroundTasks,
         ApplicationDbContext dbContext,
         IOptions<JwtOptions> jwtOptions,
         IOptions<AppOptions> appOptions)
@@ -47,6 +50,7 @@ public class AuthService : IAuthService
         _subscriptionRepository = subscriptionRepository;
         _coupleInvitationService = coupleInvitationService;
         _emailService = emailService;
+        _backgroundTasks = backgroundTasks;
         _dbContext = dbContext;
         _jwtOptions = jwtOptions.Value;
         _appOptions = appOptions.Value;
@@ -268,7 +272,8 @@ public class AuthService : IAuthService
 
         var baseUrl = _appOptions.PublicBaseUrl.TrimEnd('/');
         var resetUrl = $"{baseUrl}/reset-password?token={Uri.EscapeDataString(rawToken)}";
-        await _emailService.SendPasswordResetLinkAsync(emailNorm, resetUrl, cancellationToken);
+        await QueueEmailAsync("email de recuperação de password",
+            (email, ct) => email.SendPasswordResetLinkAsync(emailNorm, resetUrl, ct), cancellationToken);
     }
 
     public async Task ResetPasswordAsync(string rawToken, string newPassword, CancellationToken cancellationToken = default)
@@ -366,8 +371,16 @@ public class AuthService : IAuthService
 
         var baseUrl = _appOptions.PublicBaseUrl.TrimEnd('/');
         var confirmUrl = $"{baseUrl}/confirm-email?token={Uri.EscapeDataString(rawToken)}";
-        await _emailService.SendEmailConfirmationLinkAsync(user.Email, confirmUrl, cancellationToken);
+        var toEmail = user.Email;
+        await QueueEmailAsync("email de confirmação de conta",
+            (email, ct) => email.SendEmailConfirmationLinkAsync(toEmail, confirmUrl, ct), cancellationToken);
     }
+
+    /// <summary>Envia o email em segundo plano; se a fila não aceitar (cheia/a encerrar), envia já.</summary>
+    private Task QueueEmailAsync(string description, Func<IEmailService, CancellationToken, Task> send, CancellationToken cancellationToken)
+        => _backgroundTasks.TryEnqueue(description, (services, ct) => send(services.GetRequiredService<IEmailService>(), ct))
+            ? Task.CompletedTask
+            : send(_emailService, cancellationToken);
 
     public async Task<UserDto?> GetProfileAsync(Guid userId, CancellationToken cancellationToken = default)
     {

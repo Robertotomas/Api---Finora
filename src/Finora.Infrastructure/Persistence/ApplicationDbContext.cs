@@ -107,6 +107,9 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.EntityType).HasConversion<int>();
             entity.Property(e => e.EntityName).HasMaxLength(200);
 
+            // Quase todas as consultas filtram por agregado + intervalo de datas e ordenam por data.
+            entity.HasIndex(e => new { e.HouseholdId, e.Date });
+
             entity.HasOne(e => e.Account)
                 .WithMany(a => a.Transactions)
                 .HasForeignKey(e => e.AccountId)
@@ -143,6 +146,7 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<RecurringTransaction>(entity =>
         {
             entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.SeriesId);
             entity.Property(e => e.Type).HasConversion<int>();
             entity.Property(e => e.Category).HasConversion<int>();
             entity.Property(e => e.Amount).HasPrecision(18, 2);
