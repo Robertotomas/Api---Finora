@@ -85,8 +85,15 @@ public static class ServiceCollectionExtensions
         var connectionString = configuration.GetConnectionString("Finora")
             ?? throw new InvalidOperationException("Connection string 'Finora' not found.");
 
+        // O pooler do Supabase (modo sessão) aceita 15 ligações no total, partilhadas pela API publicada, pela versão
+        // nova que arranca durante uma publicação e pela API local. Com o limite por defeito do Npgsql (100), uma só
+        // esgotava-as e a publicação falhava com EMAXCONNSESSION. "Maximum Pool Size" na connection string prevalece.
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+        if (!connection.ShouldSerialize("Maximum Pool Size"))
+            connection.MaxPoolSize = 5;
+
         services.AddDbContext<ApplicationDbContext>(options =>
-            options.UseNpgsql(connectionString));
+            options.UseNpgsql(connection.ConnectionString));
 
         return services;
     }
