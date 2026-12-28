@@ -57,6 +57,7 @@ builder.Services.AddSwaggerWithJwt();
 builder.Services.AddHostedService<Finora.Api.Services.MonthlyReportGeneratorHostedService>();
 builder.Services.AddHostedService<Finora.Api.Services.NotificationGeneratorHostedService>();
 builder.Services.AddHostedService<Finora.Api.Services.MarketDataRefreshHostedService>();
+builder.Services.AddHostedService<Finora.Api.Services.BackgroundTaskHostedService>();
 
 // IP real do cliente atrás do proxy do Render: confia só no último salto de X-Forwarded-For
 // (o que o proxy acrescenta — entradas escritas pelo cliente ficam à esquerda e são ignoradas).
@@ -71,6 +72,9 @@ builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>
 
 static string ClientIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
+// Id do utilizador com sessão válida (null se o pedido for anónimo ou o token inválido/expirado).
+static string? UserSub(HttpContext ctx) => ctx.User.FindFirst("sub")?.Value is { Length: > 0 } sub ? sub : null;
+
 static FixedWindowRateLimiterOptions PerMinute(int permits) => new()
 {
     PermitLimit = permits,
@@ -84,9 +88,12 @@ builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
-    // Global: 80 req/min por IP
+    // Global: com sessão válida, 200 req/min por utilizador (um casal na mesma rede não partilha o
+    // orçamento); sem sessão, 80 req/min por IP. O "sub" vem do JWT já validado (UseAuthentication corre antes).
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
-        RateLimitPartition.GetFixedWindowLimiter(ClientIp(ctx), _ => PerMinute(80)));
+        UserSub(ctx) is { } sub
+            ? RateLimitPartition.GetFixedWindowLimiter("u:" + sub, _ => PerMinute(200))
+            : RateLimitPartition.GetFixedWindowLimiter("ip:" + ClientIp(ctx), _ => PerMinute(80)));
 
     // Auth anónima (login/registo/reset/confirmação/reenvio): 5 req/min por IP
     options.AddPolicy("auth", ctx =>
@@ -99,7 +106,7 @@ builder.Services.AddRateLimiter(options =>
     // Relatórios (gerar/atualizar PDF): 3 req/min por utilizador (por IP se não houver sessão)
     options.AddPolicy("reports", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
-            ctx.User.FindFirst("sub")?.Value is { Length: > 0 } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
+            UserSub(ctx) is { } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
             _ => PerMinute(3)));
 
     options.OnRejected = async (context, cancellationToken) =>
@@ -132,7 +139,7 @@ app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Finora API 
 if (!app.Environment.IsDevelopment())
     app.UseHttpsRedirection();
 
-// Autenticação ANTES do rate limiter, para a política "reports" conseguir particionar por utilizador.
+// Autenticação ANTES do rate limiter, para os limites conseguirem particionar por utilizador.
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();

@@ -1022,7 +1022,7 @@ namespace Finora.Infrastructure.Migrations
 
                     b.HasIndex("DestinationAccountId");
 
-                    b.HasIndex("HouseholdId");
+                    b.HasIndex("HouseholdId", "Date");
 
                     b.ToTable("Transactions");
                 });

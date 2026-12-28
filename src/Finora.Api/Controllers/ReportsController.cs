@@ -1,5 +1,6 @@
 using Finora.Api.Extensions;
 using Finora.Application.DTOs.Reports;
+using Finora.Application.Exceptions;
 using Finora.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -98,11 +99,15 @@ public class ReportsController : ControllerBase
         return File(pdfBytes, "application/pdf", fileName);
     }
 
+    /// <summary>Quanto um pedido espera pela sua vez no gerador de PDFs (um de cada vez no servidor).</summary>
+    private static readonly TimeSpan MaxRenderWait = TimeSpan.FromSeconds(45);
+
     [HttpPost("{id:guid}/refresh")]
     [EnableRateLimiting("reports")]
     [ProducesResponseType(typeof(MonthlyReportListItemDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<MonthlyReportListItemDto>> Refresh(Guid id, CancellationToken cancellationToken)
     {
         if (UserId is not { } userId)
@@ -115,8 +120,15 @@ public class ReportsController : ControllerBase
         if (!await _subscriptionService.CanAccessMonthlyReportsAsync(householdId.Value, cancellationToken))
             return Forbid();
 
-        var dto = await _generationService.RegenerateReportAsync(id, householdId.Value, userId, cancellationToken);
-        return dto == null ? NotFound() : Ok(dto);
+        try
+        {
+            var dto = await _generationService.RegenerateReportAsync(id, householdId.Value, userId, MaxRenderWait, cancellationToken);
+            return dto == null ? NotFound() : Ok(dto);
+        }
+        catch (ReportRendererBusyException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "REPORTS_BUSY", message = ex.Message });
+        }
     }
 
     /// <summary>Debug: generate PDF for a month (Development only).</summary>

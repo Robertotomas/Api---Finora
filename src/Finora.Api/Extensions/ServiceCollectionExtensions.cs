@@ -27,7 +27,12 @@ public static class ServiceCollectionExtensions
         services.AddHttpClient<IEmailService, PostmarkEmailService>(client =>
         {
             client.BaseAddress = new Uri("https://api.postmarkapp.com/");
+            client.Timeout = TimeSpan.FromSeconds(20);
         });
+
+        // Trabalho em segundo plano (emails): uma fila única, consumida pelo BackgroundTaskHostedService.
+        services.AddSingleton<BackgroundTaskQueue>();
+        services.AddSingleton<IBackgroundTaskQueue>(sp => sp.GetRequiredService<BackgroundTaskQueue>());
 
         // Market data (Twelve Data + Yahoo) e câmbio (frankfurter). Yahoo exige User-Agent de browser.
         services.AddHttpClient<IMarketDataProvider, Finora.Infrastructure.Services.MarketData.MarketDataProvider>(client =>
