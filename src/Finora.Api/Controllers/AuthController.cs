@@ -275,6 +275,31 @@ public class AuthController : ControllerBase
         return dto == null ? NotFound() : Ok(dto);
     }
 
+    /// <summary>
+    /// Mudar a palavra-passe com sessão iniciada. Termina as outras sessões e devolve tokens novos para esta.
+    /// Palavra-passe atual errada → 400 (não 401: o cliente tentaria renovar a sessão).
+    /// </summary>
+    [HttpPost("change-password")]
+    [Authorize]
+    [EnableRateLimiting("auth")]
+    [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<AuthResponse>> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized();
+
+        try
+        {
+            return Ok(await _authService.ChangePasswordAsync(userId, request, HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     /// <summary>Set the account language (app, emails and reports).</summary>
     [HttpPut("language")]
     [Authorize]
