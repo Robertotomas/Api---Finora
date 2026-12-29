@@ -34,6 +34,14 @@ public static class StripeSubscriptionRules
     public static bool CanWithdraw(DateTime createdUtc, DateTime nowUtc) =>
         LisbonDate(nowUtc) <= WithdrawalDeadline(createdUtc);
 
+    /// <summary>
+    /// Cêntimos a retirar ao crédito do cliente para anular o efeito das faturas de uma subscrição (saldos do
+    /// Stripe: negativo = crédito). Nunca retira mais do que o crédito que existe; negativo = crédito gasto
+    /// nesta subscrição, a devolver.
+    /// </summary>
+    public static long CreditToRemove(IEnumerable<(long Starting, long Ending)> invoices, long balance) =>
+        Math.Min(invoices.Sum(i => i.Starting - i.Ending), Math.Max(0, -balance));
+
     private static DateOnly LisbonDate(DateTime utc) => DateOnly.FromDateTime(
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), TimeZoneInfo.FindSystemTimeZoneById("Europe/Lisbon")));
 }
