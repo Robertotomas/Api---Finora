@@ -36,6 +36,13 @@ public interface IAuthService
     Task ResetPasswordAsync(string rawToken, string newPassword, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Muda a palavra-passe com sessão iniciada (exige a atual). Termina todas as outras sessões e devolve
+    /// uma nova para o dispositivo que fez o pedido. Lança <see cref="InvalidOperationException"/> se a
+    /// atual estiver errada; conta para o mesmo bloqueio por (conta, IP) do login.
+    /// </summary>
+    Task<AuthResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, string? clientIp = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// (Re)envia o link de confirmação de email para a conta indicada, se existir e ainda
     /// não estiver confirmada. Completa em silêncio caso contrário (sem enumeração de emails).
     /// </summary>

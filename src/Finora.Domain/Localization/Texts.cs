@@ -77,6 +77,8 @@ public static class Texts
         ["Conta criada. Enviámos um email para confirmar o seu endereço."] = "Account created. We've sent you an email to confirm your address.",
         ["Se existir uma conta com esse email, enviámos um link para redefinir a palavra-passe."] = "If there is an account with that email, we've sent a link to reset the password.",
         ["Palavra-passe alterada com sucesso."] = "Password changed.",
+        ["A palavra-passe atual está incorreta."] = "The current password is incorrect.",
+        ["A nova palavra-passe tem de ser diferente da atual."] = "The new password must be different from the current one.",
         ["Email confirmado com sucesso. Já pode iniciar sessão."] = "Email confirmed. You can now sign in.",
         ["Se a conta existir e ainda não estiver confirmada, enviámos um novo email de confirmação."] = "If the account exists and isn't confirmed yet, we've sent a new confirmation email.",
         ["Não foi possível cancelar a subscrição no Stripe. Nada foi alterado; tente novamente."] = "We couldn't cancel the subscription at Stripe. Nothing was changed; please try again.",

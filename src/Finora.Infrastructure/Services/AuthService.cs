@@ -313,6 +313,43 @@ public class AuthService : IAuthService
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task<AuthResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, string? clientIp = null, CancellationToken cancellationToken = default)
+    {
+        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken)
+            ?? throw new InvalidOperationException("Utilizador não encontrado.");
+
+        // Mesmo bloqueio do login: uma sessão roubada não serve para adivinhar a palavra-passe atual.
+        var throttleKey = LoginThrottle.Key(user.Id, clientIp);
+        var now = DateTime.UtcNow;
+        if (LoginThrottle.Shared.LockedMinutesRemaining(throttleKey, now) is { } remaining)
+            throw new InvalidOperationException($"Demasiadas tentativas falhadas. Tente novamente em {remaining} minuto(s).");
+
+        if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
+        {
+            LoginThrottle.Shared.RegisterFailure(throttleKey, now);
+            throw new InvalidOperationException("A palavra-passe atual está incorreta.");
+        }
+        if (request.NewPassword == request.CurrentPassword)
+            throw new InvalidOperationException("A nova palavra-passe tem de ser diferente da atual.");
+
+        LoginThrottle.Shared.ResetUser(user.Id);
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword, BCrypt.Net.BCrypt.GenerateSalt(10));
+        user.UpdatedAt = now;
+
+        await using var tx = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        await _dbContext.RefreshTokens
+            .Where(rt => rt.UserId == user.Id && !rt.IsRevoked)
+            .ExecuteUpdateAsync(s => s.SetProperty(rt => rt.IsRevoked, true), cancellationToken);
+        // Um link de recuperação pedido antes deixa de servir.
+        await _dbContext.PasswordResetTokens
+            .Where(t => t.UserId == user.Id && !t.IsRevoked && t.UsedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true), cancellationToken);
+        var auth = await GenerateAuthResponseAsync(user, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return auth;
+    }
+
     public async Task RequestEmailConfirmationAsync(string email, CancellationToken cancellationToken = default)
     {
         var emailNorm = email.Trim().ToLowerInvariant();
