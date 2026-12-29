@@ -134,7 +134,7 @@ public class StripeService : IStripeService
                 .FirstOrDefaultAsync(cancellationToken);
 
             if (householdId == null)
-                _logger.LogWarning("Stripe event {EventId}: customer {CustomerId} has no household", stripeEvent.Id, customerId);
+                await ReportOrphanCustomerAsync(stripeEvent.Id, customerId, cancellationToken);
             else
                 await ReconcileAsync(householdId.Value, customerId, cancellationToken);
         }
@@ -169,7 +169,12 @@ public class StripeService : IStripeService
             // Reembolsar primeiro: se o cancelamento falhar a seguir, repetir não reembolsa outra vez.
             // Só com o período pago ("active"): em past_due não há nada por usar que tenha sido pago.
             if (sub.Status == "active")
+            {
                 await RefundAsync(sub, await UnusedAmountAsync(sub, cancellationToken), "joined_couple", cancellationToken);
+                // O crédito do cliente já foi incluído no reembolso.
+                var balance = await GetBalanceAsync(customerId, cancellationToken);
+                await AdjustCreditAsync(sub, Math.Max(0, -balance), "joined_couple", cancellationToken);
+            }
             await CancelNowAsync(sub, cancellationToken);
         }
     }
@@ -193,6 +198,7 @@ public class StripeService : IStripeService
             if (await FindWithdrawableAsync(customerId, cancellationToken) is not { } found) return null;
 
             await RefundAsync(found.Subscription, long.MaxValue, "withdrawal", cancellationToken);
+            await UndoCreditAsync(found.Subscription, cancellationToken);
             await CancelNowAsync(found.Subscription, cancellationToken);
             await ReconcileLockedAsync(householdId, customerId, cancellationToken);
             return found.Offer;
@@ -243,7 +249,9 @@ public class StripeService : IStripeService
         var plan = await PlanForPriceAsync(live.Items?.Data?.FirstOrDefault()?.Price?.Id, cancellationToken);
         if (plan == null)
         {
-            _logger.LogWarning("Stripe subscription {SubId} has an unrecognised price", live.Id);
+            // Erro e não aviso: o cliente está a pagar e não recebe o plano. Não se lança exceção porque
+            // repetir a entrega não resolve um preço desconhecido.
+            _logger.LogError("Stripe subscription {SubId} of household {HouseholdId} is live but has an unrecognised price: customer PAID without getting the plan", live.Id, householdId);
             return;
         }
 
@@ -252,6 +260,28 @@ public class StripeService : IStripeService
 
         if (plan == SubscriptionPlan.Couple && (live.CancelAtPeriodEnd || live.CancelAt != null))
             await _subscriptionService.WarnCoupleEndingAsync(householdId, live.Id, live.CancelAt ?? live.CurrentPeriodEnd, cancellationToken);
+    }
+
+    /// <summary>
+    /// Evento de um cliente sem agregado. É normal depois de cancelar (o agregado foi apagado ao entrar num
+    /// casal); com uma subscrição ainda viva, alguém está a pagar sem ter plano → erro.
+    /// </summary>
+    private async Task ReportOrphanCustomerAsync(string eventId, string customerId, CancellationToken cancellationToken)
+    {
+        StripeSubscription? live = null;
+        try
+        {
+            live = StripeSubscriptionRules.PickLive(await ListSubscriptionsAsync(customerId, cancellationToken));
+        }
+        catch (StripeException ex) when (ex.StripeError?.Code == "resource_missing")
+        {
+            // Cliente apagado no Stripe: já não paga nada.
+        }
+
+        if (live != null)
+            _logger.LogError("Stripe event {EventId}: customer {CustomerId} has no household but subscription {SubId} is live: customer PAYS without a plan", eventId, customerId, live.Id);
+        else
+            _logger.LogInformation("Stripe event {EventId}: customer {CustomerId} has no household and no live subscription", eventId, customerId);
     }
 
     /// <summary>Todas as subscrições do cliente exceto as canceladas (o que o Stripe devolve sem filtro).</summary>
@@ -303,8 +333,54 @@ public class StripeService : IStripeService
         }, null, cancellationToken);
 
         var unused = -preview.Lines.Data.Where(l => l.Proration).Sum(l => l.Amount);
-        var customer = await new CustomerService().GetAsync(sub.CustomerId, null, null, cancellationToken);
-        return Math.Max(0, unused) + Math.Max(0, -customer.Balance);
+        return Math.Max(0, unused) + Math.Max(0, -await GetBalanceAsync(sub.CustomerId, cancellationToken));
+    }
+
+    /// <summary>Saldo do cliente no Stripe (negativo = crédito a favor dele).</summary>
+    private static async Task<long> GetBalanceAsync(string customerId, CancellationToken cancellationToken) =>
+        (await new CustomerService().GetAsync(customerId, null, null, cancellationToken)).Balance;
+
+    /// <summary>
+    /// Repõe o crédito do cliente como estava antes desta subscrição. Descer de plano dá crédito; devolver tudo
+    /// o que foi pago e deixar o crédito seria devolver a dobrar.
+    /// </summary>
+    private async Task UndoCreditAsync(StripeSubscription sub, CancellationToken cancellationToken)
+    {
+        var invoices = await new InvoiceService().ListAsync(new InvoiceListOptions
+        {
+            Subscription = sub.Id,
+            Status = "paid",
+            Limit = 100
+        }, null, cancellationToken);
+
+        var cents = StripeSubscriptionRules.CreditToRemove(
+            invoices.Data.Select(i => (i.StartingBalance, i.EndingBalance ?? i.StartingBalance)),
+            await GetBalanceAsync(sub.CustomerId, cancellationToken));
+        await AdjustCreditAsync(sub, cents, "withdrawal", cancellationToken);
+    }
+
+    /// <summary>
+    /// Retira <paramref name="cents"/> ao crédito do cliente (negativo = devolve crédito). Tal como os reembolsos,
+    /// leva o motivo na metadata para não repetir numa nova tentativa.
+    /// </summary>
+    private async Task AdjustCreditAsync(StripeSubscription sub, long cents, string reason, CancellationToken cancellationToken)
+    {
+        if (cents == 0) return;
+
+        var service = new CustomerBalanceTransactionService();
+        var done = await service.ListAsync(sub.CustomerId, new CustomerBalanceTransactionListOptions { Limit = 100 }, null, cancellationToken);
+        if (done.Data.Any(t => t.Metadata != null
+                && t.Metadata.GetValueOrDefault("finora_reason") == reason
+                && t.Metadata.GetValueOrDefault("subscription") == sub.Id))
+            return;
+
+        await service.CreateAsync(sub.CustomerId, new CustomerBalanceTransactionCreateOptions
+        {
+            Amount = cents,
+            Currency = sub.Currency,
+            Metadata = new Dictionary<string, string> { ["finora_reason"] = reason, ["subscription"] = sub.Id }
+        }, null, cancellationToken);
+        _logger.LogInformation("Customer {CustomerId} credit reduced by {Amount} ({Reason})", sub.CustomerId, cents, reason);
     }
 
     /// <summary>Pagamentos feitos por esta subscrição, do mais recente para o mais antigo.</summary>

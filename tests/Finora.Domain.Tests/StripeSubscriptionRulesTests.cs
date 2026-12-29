@@ -50,4 +50,18 @@ public class StripeSubscriptionRulesTests
         Assert.Equal("new", StripeSubscriptionRules.PickLive([Sub("old", "active", 1), Sub("new", "past_due", 2)])?.Id);
         Assert.Null(StripeSubscriptionRules.PickLive([Sub("x", "unpaid", 1)]));
     }
+
+    [Fact]
+    public void CreditToRemove_undoes_only_what_the_subscription_changed()
+    {
+        // Couple anual → Pro mensal deu 122 € de crédito: sai todo.
+        Assert.Equal(12200, StripeSubscriptionRules.CreditToRemove([(0, 0), (0, -12200)], -12200));
+        // Já havia 5 € antes desta subscrição: ficam.
+        Assert.Equal(300, StripeSubscriptionRules.CreditToRemove([(-500, -500), (-500, -800)], -800));
+        // Parte do crédito já foi gasta fora destas faturas: nunca deixa o cliente a dever.
+        Assert.Equal(100, StripeSubscriptionRules.CreditToRemove([(0, -400)], -100));
+        // A subscrição foi paga com crédito anterior: devolve-se.
+        Assert.Equal(-500, StripeSubscriptionRules.CreditToRemove([(-500, 0)], 0));
+        Assert.Equal(0, StripeSubscriptionRules.CreditToRemove([(0, 0)], 0));
+    }
 }
