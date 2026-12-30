@@ -116,8 +116,9 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
 
             // O anual conta desde o 1.º plano pago: mudar de plano em janeiro não pode fazer perder o ano que acabou.
             var firstStart = await _subscriptionService.GetFirstPaidPlanStartDateAsync(householdId, cancellationToken) ?? startDate;
+            var hasDataYearBefore = await HasDataInYearAsync(householdId, firstStart.Year - 1, cancellationToken);
             var due = ReportSchedule.DueMonths(startDate, localNow)
-                .Concat(ReportSchedule.DueYears(firstStart, localNow).Select(y => (Year: y, Month: MonthlyReport.WholeYear)));
+                .Concat(ReportSchedule.DueYears(firstStart, hasDataYearBefore, localNow).Select(y => (Year: y, Month: MonthlyReport.WholeYear)));
 
             foreach (var (reportYear, reportMonth) in due)
             {
@@ -251,6 +252,14 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
             GeneratedAt = generatedAt,
             FileSizeBytes = pdfBytes.LongLength
         };
+    }
+
+    /// <summary>Movimentos nesse ano, ou recorrentes que já tinham começado.</summary>
+    private async Task<bool> HasDataInYearAsync(Guid householdId, int year, CancellationToken ct)
+    {
+        var start = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var any = await _transactionRepository.GetByHouseholdAsync(householdId, null, start, start.AddYears(1).AddTicks(-1), 1, ct);
+        return any.Count > 0 || await _recurringRepository.GetMinimumStartMonthAsync(householdId, ct) is { } first && first.Year <= year;
     }
 
     private static int TemplateVersionFor(int month) => month == MonthlyReport.WholeYear ? AnnualTemplateVersion : CurrentTemplateVersion;

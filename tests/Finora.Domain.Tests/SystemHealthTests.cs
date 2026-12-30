@@ -32,7 +32,7 @@ public class SystemHealthTests
     public void Missing_reports_counts_closed_months_without_report()
     {
         var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
-        var plans = new[] { (a, new DateTime(2026, 11, 20), new DateTime(2026, 11, 20)), (b, new DateTime(2027, 1, 5), new DateTime(2027, 1, 5)) };
+        var plans = new[] { (a, new DateTime(2026, 11, 20), new DateTime(2026, 11, 20), false), (b, new DateTime(2027, 1, 5), new DateTime(2027, 1, 5), false) };
         var existing = new HashSet<(Guid, int, int)> { (a, 2026, 11) };
 
         Assert.Equal(2, SystemHealthRules.MissingReports(plans, existing, Now)); // faltam dezembro e o anual de A; B ainda não tem meses fechados
@@ -43,7 +43,7 @@ public class SystemHealthTests
     [InlineData(3, 2)] // dezembro + anual
     public void Missing_reports_waits_two_days_after_the_month_closes(int day, int expected)
     {
-        var plans = new[] { (Guid.NewGuid(), new DateTime(2026, 12, 1), new DateTime(2026, 12, 1)) };
+        var plans = new[] { (Guid.NewGuid(), new DateTime(2026, 12, 1), new DateTime(2026, 12, 1), false) };
         Assert.Equal(expected, SystemHealthRules.MissingReports(plans, new HashSet<(Guid, int, int)>(), new DateTime(2027, 1, day, 9, 0, 0)));
     }
 

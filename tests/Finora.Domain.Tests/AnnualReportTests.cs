@@ -41,10 +41,17 @@ public class AnnualReportTests
     [Fact]
     public void Due_years_go_from_the_first_plan_to_the_last_closed_year()
     {
-        Assert.Empty(ReportSchedule.DueYears(new DateTime(2026, 10, 4), new DateTime(2026, 12, 31)));
-        Assert.Equal([2026], ReportSchedule.DueYears(new DateTime(2026, 10, 4), new DateTime(2027, 1, 1)));
-        Assert.Equal([2026, 2027], ReportSchedule.DueYears(new DateTime(2026, 10, 4), new DateTime(2028, 5, 1)));
-        Assert.Empty(ReportSchedule.DueYears(new DateTime(2027, 1, 2), new DateTime(2026, 12, 31)));
+        Assert.Empty(ReportSchedule.DueYears(new DateTime(2026, 10, 4), false, new DateTime(2026, 12, 31)));
+        Assert.Equal([2026], ReportSchedule.DueYears(new DateTime(2026, 10, 4), false, new DateTime(2027, 1, 1)));
+        Assert.Equal([2026, 2027], ReportSchedule.DueYears(new DateTime(2026, 10, 4), false, new DateTime(2028, 5, 1)));
+        Assert.Empty(ReportSchedule.DueYears(new DateTime(2027, 1, 2), false, new DateTime(2026, 12, 31)));
+    }
+
+    [Fact]
+    public void Paying_from_january_still_gets_the_free_year_that_just_ended()
+    {
+        Assert.Equal([2026], ReportSchedule.DueYears(new DateTime(2027, 1, 5), true, new DateTime(2027, 1, 6)));
+        Assert.Empty(ReportSchedule.DueYears(new DateTime(2027, 1, 5), false, new DateTime(2027, 1, 6))); // sem dados, nada
     }
 
     [Fact]

@@ -20,7 +20,13 @@ public static class ReportSchedule
         }
     }
 
-    /// <summary>Anos já terminados desde o do primeiro plano pago (<b>inclusive</b>, com o ano inteiro).</summary>
-    public static IEnumerable<int> DueYears(DateTime firstPlanStart, DateTime localNow) =>
-        Enumerable.Range(firstPlanStart.Year, Math.Max(0, localNow.Year - firstPlanStart.Year));
+    /// <summary>
+    /// Anos já terminados desde o do primeiro plano pago (<b>inclusive</b>, com o ano inteiro). Se já havia dados no ano
+    /// antes desse (ex.: um ano no Free e subscreve em janeiro), esse também conta.
+    /// </summary>
+    public static IEnumerable<int> DueYears(DateTime firstPlanStart, bool hasDataYearBefore, DateTime localNow)
+    {
+        var first = hasDataYearBefore ? firstPlanStart.Year - 1 : firstPlanStart.Year;
+        return Enumerable.Range(first, Math.Max(0, localNow.Year - first));
+    }
 }
