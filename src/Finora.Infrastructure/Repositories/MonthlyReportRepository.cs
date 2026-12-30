@@ -39,7 +39,9 @@ public class MonthlyReportRepository : IMonthlyReportRepository
             q = q.Where(r => r.Year == year.Value);
         if (month.HasValue)
             q = q.Where(r => r.Month == month.Value);
-        return await q.OrderByDescending(r => r.Year).ThenByDescending(r => r.Month).ToListAsync(cancellationToken);
+        return await q.OrderByDescending(r => r.Year)
+            .ThenByDescending(r => r.Month == MonthlyReport.WholeYear) // o anual abre o seu ano
+            .ThenByDescending(r => r.Month).ToListAsync(cancellationToken);
     }
 
     public async Task<MonthlyReport> AddAsync(MonthlyReport report, CancellationToken cancellationToken = default)

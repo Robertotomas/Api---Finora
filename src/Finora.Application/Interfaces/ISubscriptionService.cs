@@ -18,6 +18,8 @@ public interface ISubscriptionService
     Task<bool> CanAccessAssetsAsync(Guid householdId, CancellationToken cancellationToken = default);
     Task<bool> CanAccessInvestmentsAsync(Guid householdId, CancellationToken cancellationToken = default);
     Task<DateTime?> GetPaidPlanStartDateAsync(Guid householdId, CancellationToken cancellationToken = default);
+    /// <summary>Início do primeiro plano pago de sempre deste agregado, mesmo que já tenha terminado.</summary>
+    Task<DateTime?> GetFirstPaidPlanStartDateAsync(Guid householdId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Reconcile the local active subscription with Stripe's truth (called from the webhook and the post-checkout sync).

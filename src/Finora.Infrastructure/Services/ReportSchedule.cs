@@ -19,4 +19,8 @@ public static class ReportSchedule
             if (++m > 12) { m = 1; y++; }
         }
     }
+
+    /// <summary>Anos já terminados desde o do primeiro plano pago (<b>inclusive</b>, com o ano inteiro).</summary>
+    public static IEnumerable<int> DueYears(DateTime firstPlanStart, DateTime localNow) =>
+        Enumerable.Range(firstPlanStart.Year, Math.Max(0, localNow.Year - firstPlanStart.Year));
 }

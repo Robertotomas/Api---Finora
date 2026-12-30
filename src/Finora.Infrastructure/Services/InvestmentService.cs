@@ -259,6 +259,7 @@ public class InvestmentService : IInvestmentService
         public InvestmentHolding Holding = null!;
         public List<(DateOnly Date, decimal Qty, decimal InvestedEur)> Steps = new();
         public IReadOnlyList<PricePoint> Prices = Array.Empty<PricePoint>();
+        public IReadOnlyList<StockSplit> Splits = Array.Empty<StockSplit>();
         public List<(DateOnly Date, decimal Rate)> Fx = new();
         public decimal FxFallback = 1m;
         /// <summary>Fator da taxa de câmbio da corretora sobre o valor (1 em EUR) — ver PositionMath.SellFxFeeFactor.</summary>
@@ -404,6 +405,9 @@ public class InvestmentService : IInvestmentService
                 .Where(d => DateOnly.FromDateTime(d.Date) > start && DateOnly.FromDateTime(d.Date) <= end)
                 .Sum(d => d.Amount),
         };
+        bool InPeriod(DateTime date) => DateOnly.FromDateTime(date) is var d && d > start && d <= end;
+        var dividendsInPeriod = periodDividends.Where(v => InPeriod(v.Date)).ToList();
+        dto.DividendsEur = dividendsInPeriod.Sum(v => v.NetEur);
 
         foreach (var s in prepared)
         {
@@ -415,6 +419,13 @@ public class InvestmentService : IInvestmentService
                 var d = DateOnly.FromDateTime(t.Date);
                 return d > start && d <= end;
             });
+            // Realizado no período = realizado até ao fim − realizado até ao início.
+            var ledgerStart = PositionMath.Compute(s.Holding.Transactions.Where(t => DateOnly.FromDateTime(t.Date) <= start), s.Splits);
+            var ledgerEnd = PositionMath.Compute(s.Holding.Transactions.Where(t => DateOnly.FromDateTime(t.Date) <= end), s.Splits);
+            var realized = ledgerEnd.RealizedGainEur - ledgerStart.RealizedGainEur;
+            var realizedCost = ledgerEnd.RealizedCostEur - ledgerStart.RealizedCostEur;
+            dto.RealizedEur += realized;
+            dto.RealizedCostEur += realizedCost;
             dto.Holdings.Add(new InvestmentPeriodHoldingDto
             {
                 HoldingId = s.Holding.Id,
@@ -425,6 +436,9 @@ public class InvestmentService : IInvestmentService
                 EndValueEur = b.Value,
                 EndCostEur = b.Cost,
                 HeldInPeriod = a.Cost > 0m || b.Cost > 0m || tradedInPeriod,
+                RealizedEur = realized,
+                RealizedCostEur = realizedCost,
+                DividendsEur = dividendsInPeriod.Where(v => v.HoldingId == s.Holding.Id).Sum(v => v.NetEur),
             });
         }
         return dto;
@@ -432,7 +446,7 @@ public class InvestmentService : IInvestmentService
 
     private static HoldingSeries BuildHoldingSeries(InvestmentHolding h, IReadOnlyList<PricePoint> prices, IReadOnlyDictionary<DateOnly, decimal> fxMap, IReadOnlyDictionary<string, decimal> rates, InstrumentQuote? quote, IReadOnlyList<StockSplit> splits, decimal householdFxFeePercent)
     {
-        var s = new HoldingSeries { Prices = prices, Holding = h };
+        var s = new HoldingSeries { Prices = prices, Holding = h, Splits = splits };
 
         // Passos de quantidade/custo acumulados, por transação (ordenadas por data). As quantidades são
         // ajustadas a splits (escala atual) porque os preços do Yahoo já vêm ajustados. Sem splits → fator 1.

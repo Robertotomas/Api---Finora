@@ -119,10 +119,14 @@ public class AdminStatsService(
         // Mesma regra do gerador: só agregados com plano pago ativo e com alguém lá dentro.
         var plans = (await db.Subscriptions.AsNoTracking()
                 .Where(s => s.Status == SubscriptionStatus.Active && s.Household.Users.Any())
-                .Select(s => new { s.HouseholdId, s.Plan, s.StartedAt }).ToListAsync(ct))
+                .Select(s => new
+                {
+                    s.HouseholdId, s.Plan, s.StartedAt,
+                    First = db.Subscriptions.Where(o => o.HouseholdId == s.HouseholdId && o.Plan != SubscriptionPlan.Free).Min(o => (DateTime?)o.StartedAt)
+                }).ToListAsync(ct))
             .GroupBy(s => s.HouseholdId).Select(g => g.MaxBy(s => s.StartedAt)!)
             .Where(s => s.Plan != SubscriptionPlan.Free)
-            .Select(s => (s.HouseholdId, s.StartedAt)).ToList();
+            .Select(s => (s.HouseholdId, s.StartedAt, s.First ?? s.StartedAt)).ToList();
         var reports = await db.MonthlyReports.AsNoTracking().Select(r => new { r.HouseholdId, r.Year, r.Month }).ToListAsync(ct);
         var lastReport = await db.MonthlyReports.MaxAsync(r => (DateTime?)r.GeneratedAt, ct);
         var missing = SystemHealthRules.MissingReports(plans, reports.Select(r => (r.HouseholdId, r.Year, r.Month)).ToHashSet(),

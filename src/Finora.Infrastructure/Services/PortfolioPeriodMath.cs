@@ -18,6 +18,19 @@ public static class PortfolioPeriodMath
     }
 
     /// <summary>
+    /// Resultado total do período: variação do ganho em carteira + ganhos realizados em vendas + dividendos. Sem os
+    /// realizados, vender uma posição com lucro parecia uma perda. A % é sobre o valor inicial + compras do período
+    /// (aumento do custo + custo do que se vendeu).
+    /// </summary>
+    public static (decimal Abs, decimal? Pct) TotalReturn(decimal startValue, decimal startCost, decimal endValue, decimal endCost,
+        decimal realized, decimal realizedCost, decimal dividends)
+    {
+        var abs = PeriodChange(startValue, startCost, endValue, endCost).Abs + realized + dividends;
+        var basis = startValue + (endCost - startCost) + realizedCost;
+        return (abs, basis > 0m ? abs / basis * 100m : null);
+    }
+
+    /// <summary>
     /// Maiores subidas (variação &gt; 0, por ordem decrescente) e maiores descidas (variação &lt; 0, da pior para a menos má),
     /// no máximo <paramref name="count"/> de cada. Variações nulas ficam de fora.
     /// </summary>
