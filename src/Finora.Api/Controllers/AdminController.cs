@@ -93,6 +93,15 @@ public class AdminController(
 
     // ── Pedidos ──
 
+    /// <summary>Pedidos novos para o sino.</summary>
+    [HttpGet("inbox")]
+    [AutomaticRequest]
+    public async Task<IActionResult> Inbox(CancellationToken ct)
+    {
+        var page = await feedback.ListAsync(FeedbackStatus.New, null, 1, ct);
+        return Ok(new { count = page.Total, items = page.Items.Take(8) });
+    }
+
     [HttpGet("feedback")]
     public async Task<IActionResult> ListFeedback([FromQuery] FeedbackStatus? status, [FromQuery] FeedbackType? type, [FromQuery] int page = 1, CancellationToken ct = default) =>
         Ok(await feedback.ListAsync(status, type, page, ct));

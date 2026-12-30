@@ -76,8 +76,8 @@ public sealed class AdminAccess(IOptions<AdminOptions> options)
         }
     }
 
-    /// <summary>Valida a sessão de administração e prolonga-a (30 min sem uso ou 8 h no total terminam-na).</summary>
-    public bool ValidateSession(Guid userId, string? token, DateTime nowUtc)
+    /// <summary>Valida a sessão de administração (30 min sem uso ou 8 h no total terminam-na) e, com <paramref name="renew"/>, conta como uso.</summary>
+    public bool ValidateSession(Guid userId, string? token, DateTime nowUtc, bool renew = true)
     {
         if (string.IsNullOrEmpty(token)) return false;
         lock (_gate)
@@ -89,7 +89,7 @@ public sealed class AdminAccess(IOptions<AdminOptions> options)
                 _session = null;
                 return false;
             }
-            _session = s with { LastUsedAt = nowUtc };
+            if (renew) _session = s with { LastUsedAt = nowUtc };
             return true;
         }
     }

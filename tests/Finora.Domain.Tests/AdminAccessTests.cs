@@ -94,6 +94,15 @@ public class AdminAccessTests
     }
 
     [Fact]
+    public void AutomaticRequests_DoNotKeepTheSessionAlive()
+    {
+        var access = Create();
+        access.Verify(Owner, CodeAt(Now), Now, out var token);
+        Assert.True(access.ValidateSession(Owner, token, Now.AddMinutes(20), renew: false));
+        Assert.False(access.ValidateSession(Owner, token, Now.AddMinutes(31), renew: false));
+    }
+
+    [Fact]
     public void Session_HasAMaximumDuration_AndCanBeClosed()
     {
         var access = Create();
