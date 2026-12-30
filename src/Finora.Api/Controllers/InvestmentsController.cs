@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Finora.Application.DTOs.Investment;
 using Finora.Application.Interfaces;
+using Finora.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -93,6 +94,27 @@ public class InvestmentsController : ControllerBase
         if (householdId == null) return NotFound();
         var history = await _investmentService.GetHouseholdHistoryAsync(householdId.Value, UserId.Value, ParseDate(from), ParseDate(to), cancellationToken);
         return Ok(history);
+    }
+
+    /// <summary>Próximos resultados das empresas com posição aberta (Calendário).</summary>
+    [HttpGet("earnings")]
+    [ProducesResponseType(typeof(IReadOnlyList<EarningsEventDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<EarningsEventDto>>> GetEarnings([FromServices] IEarningsCalendar earnings, CancellationToken cancellationToken)
+    {
+        if (UserId == null) return NotFound();
+        var householdId = await ResolveHouseholdIdAsync(cancellationToken);
+        if (householdId == null) return NotFound();
+        if (!await _subscriptionService.CanAccessInvestmentsAsync(householdId.Value, cancellationToken)) return InvestmentsLocked();
+
+        var holdings = (await _investmentService.GetByHouseholdAsync(householdId.Value, UserId.Value, cancellationToken))
+            .Where(h => h.Type != InstrumentType.Etf && h.Quantity > 0)
+            .DistinctBy(h => h.ProviderSymbol, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var dates = await earnings.GetNextAsync(holdings.Select(h => h.ProviderSymbol), cancellationToken);
+        return Ok(holdings
+            .Where(h => dates.ContainsKey(h.ProviderSymbol))
+            .Select(h => new EarningsEventDto(h.Id, h.Name, dates[h.ProviderSymbol].Date, dates[h.ProviderSymbol].Estimated))
+            .ToList());
     }
 
     /// <summary>Total líquido depositado na corretora (EUR) — métrica "Depósitos".</summary>

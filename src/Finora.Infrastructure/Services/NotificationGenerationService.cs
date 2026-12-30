@@ -1,3 +1,4 @@
+using System.Globalization;
 using Finora.Application.Interfaces;
 using Finora.Domain.Entities;
 using Finora.Domain.Enums;
@@ -13,6 +14,7 @@ public class NotificationGenerationService : INotificationGenerationService
     private readonly INotificationRepository _notificationRepo;
     private readonly IUserRepository _userRepo;
     private readonly ISubscriptionService _subscriptionService;
+    private readonly IRecurringPlanPauseService _recurringPause;
     private readonly ILogger<NotificationGenerationService> _logger;
 
     private static readonly string[] MonthNames =
@@ -26,12 +28,14 @@ public class NotificationGenerationService : INotificationGenerationService
         INotificationRepository notificationRepo,
         IUserRepository userRepo,
         ISubscriptionService subscriptionService,
+        IRecurringPlanPauseService recurringPause,
         ILogger<NotificationGenerationService> logger)
     {
         _db = db;
         _notificationRepo = notificationRepo;
         _userRepo = userRepo;
         _subscriptionService = subscriptionService;
+        _recurringPause = recurringPause;
         _logger = logger;
     }
 
@@ -52,7 +56,10 @@ public class NotificationGenerationService : INotificationGenerationService
                 await CheckMonthCloseAsync(hid, localNow, cancellationToken);
                 await CheckYearCloseAsync(hid, localNow, cancellationToken);
                 await CheckMonthlyPlanReminderAsync(hid, localNow, cancellationToken);
+                await CheckRemindersAsync(hid, localNow, cancellationToken);
                 await CheckSubscriptionExpiredAsync(hid, DateTime.UtcNow, cancellationToken);
+                // Apanha todos os caminhos em que o plano muda (sair de um casal, subscrição expirada…).
+                await _recurringPause.SyncAsync(hid, cancellationToken);
                 // Rede de segurança para quem fecha o separador em vez de sair da página dos planos.
                 await RemindCoupleInviteAsync(hid, cancellationToken);
             }
@@ -270,6 +277,58 @@ public class NotificationGenerationService : INotificationGenerationService
         }, ct);
 
         _logger.LogInformation("Monthly plan reminder (seq {Seq}) created for household {HouseholdId}.", seq, householdId);
+    }
+
+    public async Task NotifyRemindersNowAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await CheckRemindersAsync(householdId, await ResolveLocalNowAsync(householdId, cancellationToken), cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // O lembrete já está guardado; o gerador volta a tentar.
+            _logger.LogWarning(ex, "Immediate reminder notice failed for household {HouseholdId}.", householdId);
+        }
+    }
+
+    /// <summary>Lembretes do Calendário: um aviso antecipado (se pedido) e outro no próprio dia, para todo o agregado.</summary>
+    private async Task CheckRemindersAsync(Guid householdId, DateTime now, CancellationToken ct)
+    {
+        var today = DateOnly.FromDateTime(now);
+        var candidates = await _db.CalendarReminders
+            .AsNoTracking()
+            .Where(r => r.HouseholdId == householdId
+                && r.Date <= today.AddDays(r.NotifyDaysBefore)
+                && (r.Date >= today || r.Repeat != ReminderRepeat.Never))
+            .ToListAsync(ct);
+
+        foreach (var reminder in candidates)
+        {
+            if (reminder.NoticeOn(today) is not { } days) continue;
+
+            var date = today.AddDays(days);
+            var dedupKey = $"reminder:{reminder.Id}:{date:yyyy-MM-dd}" + (days > 0 ? ":before" : "");
+            if (await _notificationRepo.ExistsByDeduplicationKeyAsync(dedupKey, ct)) continue;
+
+            // Com a data: o aviso pode ser lido mais tarde, quando "amanhã" já é outro dia.
+            var day = date.ToString("dd/MM", CultureInfo.InvariantCulture);
+            await _notificationRepo.AddAsync(new Notification
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = householdId,
+                Type = NotificationType.CalendarReminder,
+                Message = days switch
+                {
+                    0 => $"Lembrete: {reminder.Title}",
+                    1 => $"Lembrete para amanhã ({day}): {reminder.Title}",
+                    _ => $"Lembrete para {day}: {reminder.Title}"
+                },
+                RedirectUrl = $"/calendar?date={date:yyyy-MM-dd}",
+                DeduplicationKey = dedupKey,
+                CreatedAt = DateTime.UtcNow
+            }, ct);
+        }
     }
 
     private async Task CheckSubscriptionExpiredAsync(Guid householdId, DateTime now, CancellationToken ct)

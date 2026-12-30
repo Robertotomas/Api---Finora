@@ -57,6 +57,8 @@ public class TextsTests
         using var _ = Texts.Use("en");
         Assert.Equal("Your March expenses have exceeded the budget of €1,200.00.", Texts.Localize(stored));
         Assert.Equal("Ana left the household. The Couple plan has been cancelled.", Texts.Localize("Ana saiu do agregado. O plano Couple foi cancelado."));
+        Assert.Equal("Reminder for tomorrow (05/01): Seguro: carro", Texts.Localize("Lembrete para amanhã (05/01): Seguro: carro"));
+        Assert.Equal("Reminder for 12/01: Seguro", Texts.Localize("Lembrete para 12/01: Seguro"));
         Assert.Equal("Texto desconhecido", Texts.Localize("Texto desconhecido"));
     }
 

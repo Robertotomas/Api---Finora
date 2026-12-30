@@ -298,6 +298,7 @@ public class HouseholdService : IHouseholdService
             await _db.Transactions.Where(t => t.HouseholdId == householdId).ExecuteDeleteAsync(cancellationToken);
             await _db.RecurringTransactions.Where(r => r.HouseholdId == householdId).ExecuteDeleteAsync(cancellationToken);
             await _db.SavingsObjectives.Where(s => s.HouseholdId == householdId).ExecuteDeleteAsync(cancellationToken);
+            await _db.CalendarReminders.Where(r => r.HouseholdId == householdId).ExecuteDeleteAsync(cancellationToken);
             await _db.MonthlyReports.Where(m => m.HouseholdId == householdId).ExecuteDeleteAsync(cancellationToken);
 
             household.PrimaryAccountId = null;

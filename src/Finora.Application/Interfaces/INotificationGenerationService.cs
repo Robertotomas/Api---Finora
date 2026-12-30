@@ -9,4 +9,7 @@ public interface INotificationGenerationService
     /// se já houver um convite pendente ou se já tiver havido um parceiro.
     /// </summary>
     Task RemindCoupleInviteAsync(Guid householdId, CancellationToken cancellationToken = default);
+
+    /// <summary>Avisa já dos lembretes deste agregado que estejam no prazo (ao guardar um, sem esperar pelo gerador). Nunca falha.</summary>
+    Task NotifyRemindersNowAsync(Guid householdId, CancellationToken cancellationToken = default);
 }

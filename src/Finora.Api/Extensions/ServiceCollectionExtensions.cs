@@ -42,6 +42,11 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(20);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) FinoraFlow/1.0");
         });
+        services.AddHttpClient<IEarningsCalendar, Finora.Infrastructure.Services.MarketData.YahooEarningsCalendar>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false }); // o cookie da sessão é gerido à mão
         services.AddHttpClient<IFxRateService, FxRateService>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(15);
@@ -51,6 +56,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAdminStatsService, AdminStatsService>();
         services.AddScoped<IFeedbackService, FeedbackService>();
         services.AddScoped<IAnnouncementService, AnnouncementService>();
+        services.AddScoped<IReminderService, ReminderService>();
+        services.AddScoped<ITaxDateService, TaxDateService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IHouseholdService, HouseholdService>();
         services.AddScoped<IAccountService, AccountService>();
@@ -59,6 +66,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IDashboardService, DashboardService>();
         services.AddScoped<ISavingsObjectiveService, SavingsObjectiveService>();
         services.AddScoped<ISubscriptionService, SubscriptionService>();
+        services.AddScoped<IRecurringPlanPauseService, RecurringPlanPauseService>();
         services.AddScoped<IStripeService, StripeService>();
         services.AddScoped<IRecurringAccountBalanceService, RecurringAccountBalanceService>();
         services.AddScoped<ISearchService, SearchService>();

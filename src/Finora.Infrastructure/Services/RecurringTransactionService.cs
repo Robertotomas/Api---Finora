@@ -283,6 +283,7 @@ public class RecurringTransactionService : IRecurringTransactionService
 
         entity.EndMonth = month;
         entity.EndYear = year;
+        entity.PausedByPlan = false; // retirada por quem a criou: não volta com o plano
         entity.UpdatedAt = DateTime.UtcNow;
 
         await _repository.UpdateAsync(entity, cancellationToken);

@@ -39,6 +39,8 @@ public class ApplicationDbContext : DbContext
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementRead> AnnouncementReads => Set<AnnouncementRead>();
     public DbSet<EmailDelivery> EmailDeliveries => Set<EmailDelivery>();
+    public DbSet<CalendarReminder> CalendarReminders => Set<CalendarReminder>();
+    public DbSet<TaxDate> TaxDates => Set<TaxDate>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -153,6 +155,7 @@ public class ApplicationDbContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.SeriesId);
+            entity.Property(e => e.PausedByPlan).HasDefaultValue(false);
             entity.Property(e => e.Type).HasConversion<int>();
             entity.Property(e => e.Category).HasConversion<int>();
             entity.Property(e => e.Amount).HasPrecision(18, 2);
@@ -295,6 +298,39 @@ public class ApplicationDbContext : DbContext
             entity.HasOne(e => e.User)
                 .WithMany()
                 .HasForeignKey(e => e.UserId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<TaxDate>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Calendar).HasConversion<int>();
+            entity.Property(e => e.Tax).HasMaxLength(40);
+            entity.Property(e => e.TitlePt).HasMaxLength(120);
+            entity.Property(e => e.TitleEn).HasMaxLength(120);
+            entity.Property(e => e.DetailPt).HasMaxLength(300);
+            entity.Property(e => e.DetailEn).HasMaxLength(300);
+            entity.Property(e => e.SourceUrl).HasMaxLength(500);
+            entity.HasIndex(e => e.Date);
+        });
+
+        modelBuilder.Entity<CalendarReminder>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Title).HasMaxLength(CalendarReminder.MaxTitleLength);
+            entity.Property(e => e.Notes).HasMaxLength(CalendarReminder.MaxNotesLength);
+            entity.Property(e => e.NotifyDaysBefore).HasDefaultValue(0);
+            entity.Property(e => e.Repeat).HasConversion<int>();
+            entity.HasIndex(e => new { e.HouseholdId, e.Date });
+
+            entity.HasOne(e => e.Household)
+                .WithMany()
+                .HasForeignKey(e => e.HouseholdId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.CreatedByUser)
+                .WithMany()
+                .HasForeignKey(e => e.CreatedByUserId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 

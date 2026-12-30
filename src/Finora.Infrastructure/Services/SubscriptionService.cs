@@ -17,6 +17,7 @@ public class SubscriptionService : ISubscriptionService
     private readonly ITransactionRepository _transactionRepository;
     private readonly IRecurringTransactionRepository _recurringTransactionRepository;
     private readonly INotificationRepository _notificationRepository;
+    private readonly IRecurringPlanPauseService _recurringPause;
     private readonly IEmailService _emailService;
     private readonly AppOptions _appOptions;
     private readonly ILogger<SubscriptionService> _logger;
@@ -29,6 +30,7 @@ public class SubscriptionService : ISubscriptionService
         ITransactionRepository transactionRepository,
         IRecurringTransactionRepository recurringTransactionRepository,
         INotificationRepository notificationRepository,
+        IRecurringPlanPauseService recurringPause,
         IEmailService emailService,
         IOptions<AppOptions> appOptions,
         ILogger<SubscriptionService> logger,
@@ -40,6 +42,7 @@ public class SubscriptionService : ISubscriptionService
         _transactionRepository = transactionRepository;
         _recurringTransactionRepository = recurringTransactionRepository;
         _notificationRepository = notificationRepository;
+        _recurringPause = recurringPause;
         _emailService = emailService;
         _appOptions = appOptions.Value;
         _logger = logger;
@@ -177,6 +180,7 @@ public class SubscriptionService : ISubscriptionService
                     await NotifyPaidPlanCancelledAsync(householdId, active, now, cancellationToken);
                 if (active.Plan == SubscriptionPlan.Couple)
                     await SeparatePartnerAsync(householdId, now, cancellationToken);
+                await _recurringPause.SyncAsync(householdId, cancellationToken);
             }
             await tx.CommitAsync(cancellationToken);
             return;
@@ -212,6 +216,7 @@ public class SubscriptionService : ISubscriptionService
         }, cancellationToken);
         if (active?.Plan == SubscriptionPlan.Couple)
             await SeparatePartnerAsync(householdId, now, cancellationToken);
+        await _recurringPause.SyncAsync(householdId, cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
         // Confirmation email — only fires here, when the plan actually becomes a new paid plan
