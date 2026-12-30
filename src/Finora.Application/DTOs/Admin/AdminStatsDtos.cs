@@ -5,6 +5,7 @@ public record AdminStatsDto(
     AdminUserStats Users,
     IReadOnlyList<AdminMonthStats> Months,
     AdminPlanStats Plans,
+    IReadOnlyList<AdminFunnelStats> Funnel,
     int OpenFeedback,
     AdminDatabaseStats Database);
 
@@ -26,6 +27,34 @@ public class AdminMonthStats
     public int TotalUsers { get; init; }
     public int ActiveUsers { get; init; }
 }
+
+/// <summary>
+/// Percurso de quem se registou num período: quantos chegaram a cada etapa. Cada etapa conta-se por si
+/// (não exige a anterior). Sem os parceiros convidados, que entram num agregado já montado.
+/// </summary>
+public class AdminFunnelStats
+{
+    /// <summary>Registados nos últimos N dias; 0 = desde sempre.</summary>
+    public int Days { get; init; }
+    public int Registered { get; init; }
+    public int Confirmed { get; init; }
+    public int WithAccount { get; init; }
+    public int WithTransaction { get; init; }
+    /// <summary>Já pagaram um plano, mesmo que o tenham cancelado depois.</summary>
+    public int Paid { get; init; }
+}
+
+/// <summary>Saúde do sistema. <c>Level</c>: "ok", "warning" ou "error" (ver <c>SystemHealthRules</c>).</summary>
+public record AdminHealthDto(AdminEmailHealth Emails, AdminQuoteHealth Quotes, AdminReportHealth Reports);
+
+/// <summary>Envios dos últimos 7 dias. A última falha vem sempre sem o destinatário.</summary>
+public record AdminEmailHealth(string Level, int Sent, int Failed, DateTime? LastSentAt, DateTime? LastFailedAt, string? LastFailedKind, string? LastError);
+
+/// <param name="Updated">Símbolos com cotação recente, de <paramref name="Total"/> em carteira.</param>
+public record AdminQuoteHealth(string Level, DateTime? LastUpdateAt, int Updated, int Total);
+
+/// <param name="Missing">Relatórios de meses fechados que já deviam existir.</param>
+public record AdminReportHealth(string Level, int Missing, DateTime? LastGeneratedAt);
 
 /// <summary>Agregados (casas) por plano ativo.</summary>
 public record AdminPlanStats(int Free, int Pro, int Couple);

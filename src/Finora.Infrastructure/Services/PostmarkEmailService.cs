@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -19,11 +20,13 @@ public class PostmarkEmailService : IEmailService
 
     private readonly HttpClient _httpClient;
     private readonly PostmarkOptions _options;
+    private readonly EmailDeliveryLog _log;
 
-    public PostmarkEmailService(HttpClient httpClient, IOptions<PostmarkOptions> options)
+    public PostmarkEmailService(HttpClient httpClient, IOptions<PostmarkOptions> options, EmailDeliveryLog log)
     {
         _httpClient = httpClient;
         _options = options.Value;
+        _log = log;
     }
 
     public Task SendCoupleInviteLinkAsync(string toEmail, string inviterDisplayName, string registerUrl, string language, CancellationToken cancellationToken = default)
@@ -153,7 +156,24 @@ public class PostmarkEmailService : IEmailService
     /// <summary>Texto escrito por uma pessoa: escapado e com as quebras de linha mantidas.</summary>
     private static string Multiline(string text) => WebUtility.HtmlEncode(text.ReplaceLineEndings("\n")).Replace("\n", "<br>");
 
-    private async Task SendAsync(string to, string subject, string htmlBody, string textBody, CancellationToken cancellationToken)
+    /// <param name="caller">Preenchido pelo compilador; "SendPasswordResetLinkAsync" fica registado como "PasswordResetLink".</param>
+    private async Task SendAsync(string to, string subject, string htmlBody, string textBody, CancellationToken cancellationToken, [CallerMemberName] string caller = "")
+    {
+        var kind = caller.Replace("Send", "").Replace("Async", "");
+        try
+        {
+            await PostAsync(to, subject, htmlBody, textBody, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Com nova tentativa a caminho ainda não é uma falha: regista-se só o resultado final.
+            if (!BackgroundTaskQueue.WillRetry) await _log.RecordAsync(kind, ex.Message);
+            throw;
+        }
+        await _log.RecordAsync(kind, null);
+    }
+
+    private async Task PostAsync(string to, string subject, string htmlBody, string textBody, CancellationToken cancellationToken)
     {
         var token = _options.ServerToken?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(token))

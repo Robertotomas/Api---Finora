@@ -25,6 +25,7 @@ public static class ServiceCollectionExtensions
         services.Configure<MarketDataOptions>(configuration.GetSection(MarketDataOptions.SectionName));
         services.Configure<LogoDevOptions>(configuration.GetSection(LogoDevOptions.SectionName));
 
+        services.AddSingleton<EmailDeliveryLog>();
         services.AddHttpClient<IEmailService, PostmarkEmailService>(client =>
         {
             client.BaseAddress = new Uri("https://api.postmarkapp.com/");

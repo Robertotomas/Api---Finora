@@ -76,6 +76,11 @@ public class AdminController(
     [HttpGet("stats")]
     public async Task<IActionResult> Stats(CancellationToken ct) => Ok(await stats.GetAsync(ct));
 
+    /// <summary>Emails, cotações e relatórios. Também lida pelo sino, de minuto a minuto.</summary>
+    [HttpGet("health")]
+    [AutomaticRequest]
+    public async Task<IActionResult> Health(CancellationToken ct) => Ok(await stats.GetHealthAsync(ct));
+
     /// <summary>À parte das estatísticas: depende do Stripe, que pode falhar ou demorar.</summary>
     [HttpGet("revenue")]
     public async Task<IActionResult> Revenue(CancellationToken ct)
@@ -92,6 +97,15 @@ public class AdminController(
     }
 
     // ── Pedidos ──
+
+    /// <summary>Pedidos novos para o sino.</summary>
+    [HttpGet("inbox")]
+    [AutomaticRequest]
+    public async Task<IActionResult> Inbox(CancellationToken ct)
+    {
+        var page = await feedback.ListAsync(FeedbackStatus.New, null, 1, ct);
+        return Ok(new { count = page.Total, items = page.Items.Take(8) });
+    }
 
     [HttpGet("feedback")]
     public async Task<IActionResult> ListFeedback([FromQuery] FeedbackStatus? status, [FromQuery] FeedbackType? type, [FromQuery] int page = 1, CancellationToken ct = default) =>

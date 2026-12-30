@@ -37,7 +37,8 @@ public sealed class AdminOnlyAttribute : TypeFilterAttribute
             http.Response.Headers.CacheControl = "no-store";
             if (!access.RequiresCode) return;
             if (context.ActionDescriptor.EndpointMetadata.OfType<BeforeAdminCodeAttribute>().Any()) return;
-            if (!access.ValidateSession(user!.Id, http.Request.Headers[SessionHeader], DateTime.UtcNow))
+            var renew = !context.ActionDescriptor.EndpointMetadata.OfType<AutomaticRequestAttribute>().Any();
+            if (!access.ValidateSession(user!.Id, http.Request.Headers[SessionHeader], DateTime.UtcNow, renew))
                 context.Result = new ObjectResult(new { code = "ADMIN_CODE_REQUIRED" }) { StatusCode = StatusCodes.Status403Forbidden };
         }
     }
@@ -46,3 +47,7 @@ public sealed class AdminOnlyAttribute : TypeFilterAttribute
 /// <summary>Só para os endpoints que abrem a sessão de administração; a conta continua a ter de ser a certa.</summary>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class BeforeAdminCodeAttribute : Attribute;
+
+/// <summary>Pedido que a página faz sozinha (sino): não prolonga a sessão, senão nunca expirava por falta de uso.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class AutomaticRequestAttribute : Attribute;
