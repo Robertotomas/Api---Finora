@@ -64,6 +64,9 @@ public class RecurringTransaction : BaseEntity
     /// </summary>
     public Guid? SeriesId { get; set; }
 
+    /// <summary>O fim foi posto por o agregado ter passado ao plano Free (e não por quem a criou): retoma-se com um plano pago.</summary>
+    public bool PausedByPlan { get; set; }
+
     /// <summary>Id da série a que esta versão pertence (o próprio Id se nunca foi dividida).</summary>
     public Guid EffectiveSeriesId => SeriesId ?? Id;
 
@@ -88,36 +91,76 @@ public class RecurringTransaction : BaseEntity
         if (!CanSplitAt(year, month))
             throw new InvalidOperationException("A recorrente não pode ser dividida neste mês.");
 
-        var series = EffectiveSeriesId;
-        var next = new RecurringTransaction
-        {
-            Id = Guid.NewGuid(),
-            SeriesId = series,
-            AccountId = AccountId,
-            HouseholdId = HouseholdId,
-            Type = Type,
-            Category = Category,
-            Amount = Amount,
-            Description = Description,
-            EntityType = EntityType,
-            EntityName = EntityName,
-            DestinationAccountId = DestinationAccountId,
-            ResponsibleUserId = ResponsibleUserId,
-            Frequency = Frequency,
-            AnnualMonth = AnnualMonth,
-            DayOfMonth = DayOfMonth,
-            StartYear = year,
-            StartMonth = month,
-            EndYear = EndYear,
-            EndMonth = EndMonth,
-            CreatedAt = nowUtc
-        };
+        var next = CopyStartingAt(year, month, nowUtc);
+        next.EndYear = EndYear;
+        next.EndMonth = EndMonth;
 
-        SeriesId = series;
+        SeriesId = EffectiveSeriesId;
         EndYear = year;
         EndMonth = month;
         UpdatedAt = nowUtc;
         return next;
+    }
+
+    /// <summary>Cópia sem fim, na mesma série, a começar neste mês.</summary>
+    private RecurringTransaction CopyStartingAt(int year, int month, DateTime nowUtc) => new()
+    {
+        Id = Guid.NewGuid(),
+        SeriesId = EffectiveSeriesId,
+        AccountId = AccountId,
+        HouseholdId = HouseholdId,
+        Type = Type,
+        Category = Category,
+        Amount = Amount,
+        Description = Description,
+        EntityType = EntityType,
+        EntityName = EntityName,
+        DestinationAccountId = DestinationAccountId,
+        ResponsibleUserId = ResponsibleUserId,
+        Frequency = Frequency,
+        AnnualMonth = AnnualMonth,
+        DayOfMonth = DayOfMonth,
+        StartYear = year,
+        StartMonth = month,
+        CreatedAt = nowUtc
+    };
+
+    /// <summary>Plano Free: o mês de hoje ainda conta por inteiro, os seguintes não.</summary>
+    public void PauseAfter(DateOnly today, DateTime nowUtc)
+    {
+        var next = today.AddMonths(1);
+        EndYear = next.Year;
+        EndMonth = next.Month;
+        PausedByPlan = true;
+        UpdatedAt = nowUtc;
+    }
+
+    /// <summary>
+    /// Voltou a um plano pago. Recomeça este mês, ou no próximo se o dia do pagamento já passou (no Free esse
+    /// movimento registou-se à mão: contaria a dobrar). Os meses em pausa ficam sem ela, por isso devolve uma versão
+    /// nova da série; ou null se bastou continuar nesta.
+    /// </summary>
+    public RecurringTransaction? Resume(DateOnly today, DateTime nowUtc)
+    {
+        static int Index(int year, int month) => year * 12 + month;
+
+        var current = Index(today.Year, today.Month);
+        var end = Index(EndYear!.Value, EndMonth ?? 1);
+        var from = HasOccurredByDay(today.Year, today.Month, today) ? today.AddMonths(1) : today;
+        PausedByPlan = false;
+        UpdatedAt = nowUtc;
+
+        var neverCounted = Index(StartYear, StartMonth) >= end;
+        var noGap = current < end || Index(from.Year, from.Month) == end;
+        if (!noGap && !neverCounted)
+        {
+            SeriesId = EffectiveSeriesId;
+            return CopyStartingAt(from.Year, from.Month, nowUtc);
+        }
+        if (!noGap) (StartYear, StartMonth) = (from.Year, from.Month);
+        EndYear = null;
+        EndMonth = null;
+        return null;
     }
 
     /// <summary>Number of payments per year implied by the frequency (12 / 4 / 2 / 1).</summary>

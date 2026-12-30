@@ -1,0 +1,101 @@
+using System;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+#nullable disable
+
+namespace Finora.Infrastructure.Migrations
+{
+    /// <inheritdoc />
+    public partial class AddTaxDates : Migration
+    {
+        /// <inheritdoc />
+        protected override void Up(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.CreateTable(
+                name: "TaxDates",
+                columns: table => new
+                {
+                    Id = table.Column<Guid>(type: "uuid", nullable: false),
+                    Calendar = table.Column<int>(type: "integer", nullable: false),
+                    Tax = table.Column<string>(type: "character varying(40)", maxLength: 40, nullable: false),
+                    Date = table.Column<DateOnly>(type: "date", nullable: false),
+                    TitlePt = table.Column<string>(type: "character varying(120)", maxLength: 120, nullable: false),
+                    TitleEn = table.Column<string>(type: "character varying(120)", maxLength: 120, nullable: true),
+                    DetailPt = table.Column<string>(type: "character varying(300)", maxLength: 300, nullable: true),
+                    DetailEn = table.Column<string>(type: "character varying(300)", maxLength: 300, nullable: true),
+                    SourceUrl = table.Column<string>(type: "character varying(500)", maxLength: 500, nullable: true),
+                    CreatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    UpdatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_TaxDates", x => x.Id);
+                });
+
+            migrationBuilder.CreateIndex(
+                name: "IX_TaxDates_Date",
+                table: "TaxDates",
+                column: "Date");
+
+            // Datas confirmadas a 30/12/2026 (ver SourceUrl). A partir daqui gerem-se no backoffice.
+            var seededAt = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc);
+            migrationBuilder.InsertData(
+                table: "TaxDates",
+                columns: new[] { "Id", "Calendar", "Tax", "Date", "TitlePt", "TitleEn", "DetailPt", "DetailEn", "SourceUrl", "CreatedAt" },
+                values: new object[,]
+                {
+                    { new Guid("9a5f0fd1-06b6-5771-8399-d4cca2825eb9"), 0, "PPR", new DateOnly(2026, 12, 31), "PPR: último dia para reforçar", "PPR: last day to top up", "As entregas feitas até hoje contam para o IRS deste ano.", "Contributions made up to today count towards this year's IRS.", null, seededAt },
+                    { new Guid("310a0f2d-c7c5-569e-9f38-c4a6457b9144"), 0, "IRS", new DateOnly(2027, 2, 28), "Validar faturas no e-Fatura", "Validate invoices on e-Fatura", "Último dia para confirmar as faturas do ano anterior que contam para as deduções do IRS.", "Last day to confirm last year's invoices that count towards IRS deductions.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs78b.aspx", seededAt },
+                    { new Guid("9f7a4340-1536-5ef7-a87c-24c9057cc32c"), 0, "IRS", new DateOnly(2027, 4, 1), "IRS: começa a entrega", "IRS: filing opens", "A declaração entrega-se de 1 de abril a 30 de junho.", "The tax return is filed from 1 April to 30 June.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs60.aspx", seededAt },
+                    { new Guid("9f14a051-e843-54c0-9a5a-16b29048540e"), 0, "IMI", new DateOnly(2027, 5, 31), "IMI: 1.ª prestação", "IMI: 1st instalment", "Paga-se durante o mês de maio. Até 100 €, o imposto paga-se todo agora.", "Paid during May. Up to €100, the full tax is paid now.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cimi/Pages/cimi120.aspx", seededAt },
+                    { new Guid("b4b87e05-98a2-5b5b-9492-c3793d556a28"), 0, "IRS", new DateOnly(2027, 6, 30), "IRS: último dia de entrega", "IRS: last day to file", "Termina o prazo para entregar a declaração do ano anterior.", "The deadline for filing last year's tax return ends.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs60.aspx", seededAt },
+                    { new Guid("a704b641-4481-573f-b567-0f1be94635eb"), 0, "IRS", new DateOnly(2027, 8, 31), "IRS: último dia de pagamento", "IRS: last day to pay", "Só se tiver imposto a pagar e tiver entregado a declaração no prazo.", "Only if you have tax to pay and filed your return on time.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs97.aspx", seededAt },
+                    { new Guid("b51cdacb-d7b4-5fe2-80d6-41d52714ba2f"), 0, "IMI", new DateOnly(2027, 8, 31), "IMI: 2.ª prestação", "IMI: 2nd instalment", "Paga-se durante o mês de agosto, só se o IMI for superior a 500 €.", "Paid during August, only if your IMI is above €500.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cimi/Pages/cimi120.aspx", seededAt },
+                    { new Guid("e2acfd46-1b9f-5ad3-b818-772601482d7c"), 0, "IMI", new DateOnly(2027, 11, 30), "IMI: última prestação", "IMI: last instalment", "Paga-se durante o mês de novembro, só se o IMI for superior a 100 €.", "Paid during November, only if your IMI is above €100.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cimi/Pages/cimi120.aspx", seededAt },
+                    { new Guid("7a90d020-25af-5329-91da-4ef42cd8c1cf"), 0, "PPR", new DateOnly(2027, 12, 31), "PPR: último dia para reforçar", "PPR: last day to top up", "As entregas feitas até hoje contam para o IRS deste ano.", "Contributions made up to today count towards this year's IRS.", null, seededAt },
+                    { new Guid("3238fcc0-e539-5b26-955b-fcf786e6ab63"), 0, "IUC", new DateOnly(2027, 7, 31), "IUC: 1.ª prestação", "IUC: 1st instalment", "Paga-se durante o mês de julho, só se o IUC de todos os seus veículos for superior a 500 €.", "Paid during July, only if the IUC for all your vehicles is above €500.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/legislacao/diplomas_legislativos/Documents/decreto-lei-161-2026.pdf", seededAt },
+                    { new Guid("d64898fc-4e1e-5d3b-8db3-a63ba1df8aef"), 0, "IUC", new DateOnly(2027, 10, 31), "IUC: pagamento", "IUC: payment", "Paga-se durante o mês de outubro. Em 2027 deixa de depender do mês da matrícula.", "Paid during October. From 2027 it no longer depends on the registration month.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/legislacao/diplomas_legislativos/Documents/decreto-lei-161-2026.pdf", seededAt },
+                    { new Guid("0c861525-8cb8-536f-9ccd-971b6429429b"), 0, "IRS", new DateOnly(2028, 2, 29), "Validar faturas no e-Fatura", "Validate invoices on e-Fatura", "Último dia para confirmar as faturas do ano anterior que contam para as deduções do IRS.", "Last day to confirm last year's invoices that count towards IRS deductions.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs78b.aspx", seededAt },
+                    { new Guid("12ba05cd-7db4-5307-82f7-6d18bbfeb76f"), 0, "IRS", new DateOnly(2028, 4, 1), "IRS: começa a entrega", "IRS: filing opens", "A declaração entrega-se de 1 de abril a 30 de junho.", "The tax return is filed from 1 April to 30 June.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs60.aspx", seededAt },
+                    { new Guid("a2f7c696-d604-5fbf-b983-cde23de24226"), 0, "IMI", new DateOnly(2028, 5, 31), "IMI: 1.ª prestação", "IMI: 1st instalment", "Paga-se durante o mês de maio. Até 100 €, o imposto paga-se todo agora.", "Paid during May. Up to €100, the full tax is paid now.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cimi/Pages/cimi120.aspx", seededAt },
+                    { new Guid("c14f69e6-fd7e-5b6d-b679-e0474d1f6483"), 0, "IRS", new DateOnly(2028, 6, 30), "IRS: último dia de entrega", "IRS: last day to file", "Termina o prazo para entregar a declaração do ano anterior.", "The deadline for filing last year's tax return ends.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs60.aspx", seededAt },
+                    { new Guid("55358b90-093b-5c0a-ba09-14e4569433ae"), 0, "IRS", new DateOnly(2028, 8, 31), "IRS: último dia de pagamento", "IRS: last day to pay", "Só se tiver imposto a pagar e tiver entregado a declaração no prazo.", "Only if you have tax to pay and filed your return on time.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs97.aspx", seededAt },
+                    { new Guid("e189a33a-dd8e-51c4-87c5-56d77b3792c5"), 0, "IMI", new DateOnly(2028, 8, 31), "IMI: 2.ª prestação", "IMI: 2nd instalment", "Paga-se durante o mês de agosto, só se o IMI for superior a 500 €.", "Paid during August, only if your IMI is above €500.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cimi/Pages/cimi120.aspx", seededAt },
+                    { new Guid("6392b23c-c42e-5ca5-89f4-dd21e3472af2"), 0, "IMI", new DateOnly(2028, 11, 30), "IMI: última prestação", "IMI: last instalment", "Paga-se durante o mês de novembro, só se o IMI for superior a 100 €.", "Paid during November, only if your IMI is above €100.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cimi/Pages/cimi120.aspx", seededAt },
+                    { new Guid("3fceaea9-e18d-5205-b12d-b8116113149d"), 0, "PPR", new DateOnly(2028, 12, 31), "PPR: último dia para reforçar", "PPR: last day to top up", "As entregas feitas até hoje contam para o IRS deste ano.", "Contributions made up to today count towards this year's IRS.", null, seededAt },
+                    { new Guid("4ea29d62-2613-521d-ae32-69e672a9d7de"), 0, "IUC", new DateOnly(2028, 4, 30), "IUC: 1.ª prestação", "IUC: 1st instalment", "Paga-se durante o mês de abril. Até 100 €, o imposto paga-se todo agora.", "Paid during April. Up to €100, the full tax is paid now.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/iuc/Pages/iuc17.aspx", seededAt },
+                    { new Guid("23b58a13-ab04-5e64-af45-995e86985637"), 0, "IUC", new DateOnly(2028, 7, 31), "IUC: 2.ª prestação", "IUC: 2nd instalment", "Paga-se durante o mês de julho, só se o IUC for superior a 500 €.", "Paid during July, only if your IUC is above €500.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/iuc/Pages/iuc17.aspx", seededAt },
+                    { new Guid("69abfa44-b0a0-5bfa-98e8-557ddc7e562c"), 0, "IUC", new DateOnly(2028, 10, 31), "IUC: última prestação", "IUC: last instalment", "Paga-se durante o mês de outubro, só se o IUC for superior a 100 €.", "Paid during October, only if your IUC is above €100.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/iuc/Pages/iuc17.aspx", seededAt },
+                    { new Guid("1407880b-291c-59b6-927a-d3a9de2bbf4a"), 1, "IVA", new DateOnly(2027, 2, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 4.º trimestre do ano anterior. Só se cobrar IVA.", "Quarterly regime, Q4 of the previous year. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("ed61f1ee-f717-57b1-9a5f-189d3a8dc596"), 1, "IVA", new DateOnly(2027, 2, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 4.º trimestre do ano anterior. Só se cobrar IVA.", "Quarterly regime, Q4 of the previous year. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("8f20f3f0-f690-59bb-9c57-b3b0e329f3cb"), 1, "IVA", new DateOnly(2027, 5, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 1.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q1. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("69137a04-dc70-51c9-8bab-587ff4e3914c"), 1, "IVA", new DateOnly(2027, 5, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 1.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q1. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("dc4b15b2-0cb2-5cd1-877c-1c21085dde7e"), 1, "IVA", new DateOnly(2027, 9, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 2.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q2. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("95d53407-d363-575c-8fa9-c518d7f028c4"), 1, "IVA", new DateOnly(2027, 9, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 2.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q2. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("76a34b71-29c9-51e4-a5ca-b6f2c832941c"), 1, "IVA", new DateOnly(2027, 11, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 3.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q3. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("d77251ed-9e30-50e5-8492-0bed6f113de8"), 1, "IVA", new DateOnly(2027, 11, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 3.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q3. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("34765285-b508-533f-9928-6254e8f03b23"), 1, "IRS", new DateOnly(2027, 7, 20), "IRS: 1.º pagamento por conta", "IRS: payment on account 1", "Só se as Finanças lhe tiverem indicado um valor a pagar.", "Only if the tax authority has told you an amount to pay.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs102.aspx", seededAt },
+                    { new Guid("6b192555-4809-56b4-a945-a82f087f2533"), 1, "IRS", new DateOnly(2027, 9, 20), "IRS: 2.º pagamento por conta", "IRS: payment on account 2", "Só se as Finanças lhe tiverem indicado um valor a pagar.", "Only if the tax authority has told you an amount to pay.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs102.aspx", seededAt },
+                    { new Guid("13ba6cda-8922-5f56-ae03-7c06d7608930"), 1, "IRS", new DateOnly(2027, 12, 20), "IRS: 3.º pagamento por conta", "IRS: payment on account 3", "Só se as Finanças lhe tiverem indicado um valor a pagar.", "Only if the tax authority has told you an amount to pay.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs102.aspx", seededAt },
+                    { new Guid("e2f6c292-2e62-52a1-8260-4956cecd7a62"), 1, "IVA", new DateOnly(2028, 2, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 4.º trimestre do ano anterior. Só se cobrar IVA.", "Quarterly regime, Q4 of the previous year. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("f3317e2d-571d-5ef6-b6b7-e0d296fda795"), 1, "IVA", new DateOnly(2028, 2, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 4.º trimestre do ano anterior. Só se cobrar IVA.", "Quarterly regime, Q4 of the previous year. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("bc246d21-e931-5c0c-a27a-884b081cb58c"), 1, "IVA", new DateOnly(2028, 5, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 1.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q1. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("cf878638-17a0-55e3-a447-92ec7d6ba0ee"), 1, "IVA", new DateOnly(2028, 5, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 1.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q1. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("c717e7f1-9ce5-559b-8248-ee418d0a64fe"), 1, "IVA", new DateOnly(2028, 9, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 2.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q2. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("bfc9c8b5-83c1-5086-a301-f9fee672318f"), 1, "IVA", new DateOnly(2028, 9, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 2.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q2. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("e98f78ab-ba37-5d51-b224-e99ae7b56977"), 1, "IVA", new DateOnly(2028, 11, 20), "IVA: entregar a declaração", "VAT: file the return", "Regime trimestral, 3.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q3. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva41.aspx", seededAt },
+                    { new Guid("eee38e3e-dab4-5a41-9ba4-7a302df0e382"), 1, "IVA", new DateOnly(2028, 11, 25), "IVA: último dia de pagamento", "VAT: last day to pay", "Regime trimestral, 3.º trimestre. Só se cobrar IVA.", "Quarterly regime, Q3. Only if you charge VAT.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/civa_rep/Pages/iva27.aspx", seededAt },
+                    { new Guid("6183dfd6-3690-5b37-afb5-289d2f674bfc"), 1, "IRS", new DateOnly(2028, 7, 20), "IRS: 1.º pagamento por conta", "IRS: payment on account 1", "Só se as Finanças lhe tiverem indicado um valor a pagar.", "Only if the tax authority has told you an amount to pay.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs102.aspx", seededAt },
+                    { new Guid("20ad9dd8-9012-50a6-a837-f9679355a275"), 1, "IRS", new DateOnly(2028, 9, 20), "IRS: 2.º pagamento por conta", "IRS: payment on account 2", "Só se as Finanças lhe tiverem indicado um valor a pagar.", "Only if the tax authority has told you an amount to pay.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs102.aspx", seededAt },
+                    { new Guid("347a7f0e-e198-53b6-b5ef-4ef68c56204d"), 1, "IRS", new DateOnly(2028, 12, 20), "IRS: 3.º pagamento por conta", "IRS: payment on account 3", "Só se as Finanças lhe tiverem indicado um valor a pagar.", "Only if the tax authority has told you an amount to pay.", "https://info.portaldasfinancas.gov.pt/pt/informacao_fiscal/codigos_tributarios/cirs_rep/Pages/irs102.aspx", seededAt }
+                });
+        }
+
+        /// <inheritdoc />
+        protected override void Down(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.DropTable(
+                name: "TaxDates");
+        }
+    }
+}

@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Finora.Api.Extensions;
 using Finora.Application.DTOs.Announcements;
 using Finora.Application.DTOs.Feedback;
+using Finora.Application.DTOs.TaxDates;
 using Finora.Application.Interfaces;
 using Finora.Domain.Enums;
 using Finora.Infrastructure.Services;
@@ -20,6 +21,7 @@ public class AdminController(
     AdminAccess access,
     IFeedbackService feedback,
     IAnnouncementService announcements,
+    ITaxDateService taxDates,
     IAdminStatsService stats,
     IBackgroundTaskQueue backgroundTasks,
     ILogger<AdminController> logger) : ControllerBase
@@ -171,6 +173,26 @@ public class AdminController(
 
     [HttpDelete("announcements/{id:guid}/image")]
     public async Task<IActionResult> RemoveAnnouncementImage(Guid id, CancellationToken ct) => OkOrNotFound(await announcements.SetImageAsync(id, null, ct));
+
+    // ── Datas fiscais do Calendário ──
+
+    [HttpGet("tax-dates")]
+    public async Task<IActionResult> ListTaxDates(CancellationToken ct) => Ok(await taxDates.ListForAdminAsync(ct));
+
+    [HttpPost("tax-dates")]
+    public Task<IActionResult> CreateTaxDate([FromBody] SaveTaxDateRequest request, CancellationToken ct) => SaveTaxDateAsync(null, request, ct);
+
+    [HttpPut("tax-dates/{id:guid}")]
+    public Task<IActionResult> UpdateTaxDate(Guid id, [FromBody] SaveTaxDateRequest request, CancellationToken ct) => SaveTaxDateAsync(id, request, ct);
+
+    [HttpDelete("tax-dates/{id:guid}")]
+    public async Task<IActionResult> DeleteTaxDate(Guid id, CancellationToken ct) =>
+        await taxDates.DeleteAsync(id, ct) ? NoContent() : NotFound();
+
+    private async Task<IActionResult> SaveTaxDateAsync(Guid? id, SaveTaxDateRequest request, CancellationToken ct) =>
+        TaxDateService.IsAllowedSource(request.SourceUrl)
+            ? OkOrNotFound(await taxDates.SaveAsync(id, request, ct))
+            : BadRequest(new { message = "O link da fonte tem de começar por https://." });
 
     private async Task<IActionResult> SaveAsync(Guid? id, SaveAnnouncementRequest request, CancellationToken ct) =>
         AnnouncementService.IsAllowedLink(request.LinkUrl)

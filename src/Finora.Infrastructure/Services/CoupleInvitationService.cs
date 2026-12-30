@@ -379,7 +379,8 @@ public class CoupleInvitationService : ICoupleInvitationService
         var objectives = await _savingsObjectiveRepository.GetByHouseholdAsync(householdId, cancellationToken);
         if (objectives.Count > 0) return true;
         var reports = await _monthlyReportRepository.ListByHouseholdAsync(householdId, null, null, cancellationToken);
-        return reports.Count > 0;
+        if (reports.Count > 0) return true;
+        return await _db.CalendarReminders.AnyAsync(r => r.HouseholdId == householdId, cancellationToken);
     }
 
     private async Task MigratePersonalHouseholdDataAsync(Guid sourceHouseholdId, Guid targetHouseholdId, CancellationToken cancellationToken)
@@ -439,6 +440,12 @@ public class CoupleInvitationService : ICoupleInvitationService
             .ExecuteUpdateAsync(s => s
                 .SetProperty(o => o.HouseholdId, targetHouseholdId)
                 .SetProperty(o => o.UpdatedAt, utc), cancellationToken);
+
+        await _db.CalendarReminders
+            .Where(r => r.HouseholdId == sourceHouseholdId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.HouseholdId, targetHouseholdId)
+                .SetProperty(r => r.UpdatedAt, utc), cancellationToken);
     }
 
     private async Task DeletePersonalHouseholdDataAsync(Guid householdId, CancellationToken cancellationToken)
@@ -469,6 +476,10 @@ public class CoupleInvitationService : ICoupleInvitationService
 
         await _db.SavingsObjectives
             .Where(o => o.HouseholdId == householdId)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        await _db.CalendarReminders
+            .Where(r => r.HouseholdId == householdId)
             .ExecuteDeleteAsync(cancellationToken);
 
         await _db.MonthlyReports
