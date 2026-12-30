@@ -116,6 +116,12 @@ builder.Services.AddRateLimiter(options =>
             UserSub(ctx) is { } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
             _ => PerMinute(10)));
 
+    // Feedback: cada pedido gera um email e pode trazer uma imagem — 5 em 10 minutos por utilizador
+    options.AddPolicy("feedback", ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            UserSub(ctx) is { } sub ? "u:" + sub : "ip:" + ClientIp(ctx),
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(10) }));
+
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.ContentType = "application/json";

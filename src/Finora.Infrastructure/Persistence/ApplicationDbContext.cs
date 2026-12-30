@@ -35,6 +35,9 @@ public class ApplicationDbContext : DbContext
     public DbSet<InstrumentQuote> InstrumentQuotes => Set<InstrumentQuote>();
     public DbSet<InvestmentDividend> InvestmentDividends => Set<InvestmentDividend>();
     public DbSet<HouseholdSettings> HouseholdSettings => Set<HouseholdSettings>();
+    public DbSet<FeedbackTicket> FeedbackTickets => Set<FeedbackTicket>();
+    public DbSet<Announcement> Announcements => Set<Announcement>();
+    public DbSet<AnnouncementRead> AnnouncementReads => Set<AnnouncementRead>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -292,6 +295,49 @@ public class ApplicationDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(e => e.UserId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<FeedbackTicket>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Type).HasConversion<int>();
+            entity.Property(e => e.Status).HasConversion<int>();
+            entity.Property(e => e.Message).HasMaxLength(4000);
+            entity.Property(e => e.Page).HasMaxLength(200);
+            entity.Property(e => e.Plan).HasMaxLength(20);
+            entity.Property(e => e.Browser).HasMaxLength(300);
+            entity.Property(e => e.Language).HasMaxLength(5);
+            entity.Property(e => e.ScreenshotPath).HasMaxLength(200);
+            entity.Property(e => e.Reply).HasMaxLength(4000);
+            entity.HasIndex(e => new { e.UserId, e.CreatedAt });
+            entity.HasIndex(e => new { e.Status, e.CreatedAt });
+
+            entity.HasOne(e => e.User)
+                .WithMany()
+                .HasForeignKey(e => e.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Announcement>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Tag).HasConversion<int>();
+            entity.Property(e => e.TitlePt).HasMaxLength(120);
+            entity.Property(e => e.TitleEn).HasMaxLength(120);
+            entity.Property(e => e.BodyPt).HasMaxLength(4000);
+            entity.Property(e => e.BodyEn).HasMaxLength(4000);
+            entity.Property(e => e.LinkUrl).HasMaxLength(500);
+            entity.Property(e => e.ImagePath).HasMaxLength(200);
+            entity.HasIndex(e => e.PublishedAt);
+        });
+
+        modelBuilder.Entity<AnnouncementRead>(entity =>
+        {
+            entity.HasKey(e => e.UserId);
+            entity.HasOne(e => e.User)
+                .WithOne()
+                .HasForeignKey<AnnouncementRead>(e => e.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Asset>(entity =>

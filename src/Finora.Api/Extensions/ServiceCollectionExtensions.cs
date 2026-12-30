@@ -19,6 +19,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddApplicationServices(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<AppOptions>(configuration.GetSection(AppOptions.SectionName));
+        services.Configure<AdminOptions>(configuration.GetSection(AdminOptions.SectionName));
         services.Configure<PostmarkOptions>(configuration.GetSection(PostmarkOptions.SectionName));
         services.Configure<StripeOptions>(configuration.GetSection(StripeOptions.SectionName));
         services.Configure<MarketDataOptions>(configuration.GetSection(MarketDataOptions.SectionName));
@@ -45,6 +46,10 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(15);
         });
 
+        services.AddSingleton<AdminAccess>();
+        services.AddScoped<IAdminStatsService, AdminStatsService>();
+        services.AddScoped<IFeedbackService, FeedbackService>();
+        services.AddScoped<IAnnouncementService, AnnouncementService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IHouseholdService, HouseholdService>();
         services.AddScoped<IAccountService, AccountService>();

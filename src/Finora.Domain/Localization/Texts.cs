@@ -349,5 +349,18 @@ public static class Texts
         ["Os seus dados continuam na conta, no plano Free. Guarde este email como comprovativo."] = "Your data stays in your account, on the Free plan. Keep this email as proof.",
         ["Desistência confirmada"] = "Withdrawal confirmed",
         ["FinoraFlow — Desistência da subscrição confirmada"] = "FinoraFlow — Subscription withdrawal confirmed",
+        // Feedback e backoffice
+        ["Respondemos ao seu pedido."] = "We've replied to your request.",
+        ["Resposta ao seu pedido"] = "Reply to your request",
+        ["O seu pedido:"] = "Your request:",
+        ["Ver na app"] = "View in the app",
+        ["Para nos dizer mais alguma coisa, envie um novo pedido na app."] = "To tell us anything else, please send a new request in the app.",
+        ["FinoraFlow — Resposta ao seu pedido"] = "FinoraFlow — Reply to your request",
+        ["A imagem tem de ser JPEG ou PNG e ter no máximo 3 MB."] = "The image must be a JPEG or PNG of up to 3 MB.",
+        ["Atingiu o máximo de pedidos por hoje. Tente novamente amanhã."] = "You've reached today's limit of requests. Please try again tomorrow.",
+        ["Código incorreto."] = "Incorrect code.",
+        ["Demasiadas tentativas. Tente novamente dentro de 30 minutos."] = "Too many attempts. Please try again in 30 minutes.",
+        ["Este pedido já foi respondido."] = "This request has already been answered.",
+        ["O link tem de começar por https:// ou ser uma página da app, como /goals."] = "The link must start with https:// or be a page in the app, such as /goals.",
     };
 }

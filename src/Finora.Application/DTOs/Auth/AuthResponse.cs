@@ -24,6 +24,9 @@ public record UserDto
     public bool IsCoupleGuest { get; init; }
     public bool? CoupleJoinDataMigrated { get; init; }
     public bool EmailConfirmed { get; init; }
+
+    /// <summary>Conta do backoffice. Calculado da configuração do servidor (nunca gravado); serve só para a app escolher a interface.</summary>
+    public bool IsAdmin { get; init; }
 }
 
 /// <summary>
