@@ -28,6 +28,7 @@ public class AuthService : IAuthService
     private readonly ApplicationDbContext _dbContext;
     private readonly JwtOptions _jwtOptions;
     private readonly AppOptions _appOptions;
+    private readonly AdminAccess _adminAccess;
 
 
 
@@ -44,7 +45,8 @@ public class AuthService : IAuthService
         IBackgroundTaskQueue backgroundTasks,
         ApplicationDbContext dbContext,
         IOptions<JwtOptions> jwtOptions,
-        IOptions<AppOptions> appOptions)
+        IOptions<AppOptions> appOptions,
+        AdminAccess adminAccess)
     {
         _userRepository = userRepository;
         _householdRepository = householdRepository;
@@ -55,6 +57,7 @@ public class AuthService : IAuthService
         _dbContext = dbContext;
         _jwtOptions = jwtOptions.Value;
         _appOptions = appOptions.Value;
+        _adminAccess = adminAccess;
     }
 
     public async Task<RegisterResult> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
@@ -452,7 +455,7 @@ public class AuthService : IAuthService
                 .SetProperty(u => u.Language, Texts.Normalize(language))
                 .SetProperty(u => u.UpdatedAt, DateTime.UtcNow), cancellationToken);
 
-    private static UserDto MapToDto(User user) => new()
+    private UserDto MapToDto(User user) => new()
     {
         Id = user.Id,
         Email = user.Email,
@@ -464,7 +467,8 @@ public class AuthService : IAuthService
         Language = user.Language,
         IsCoupleGuest = user.IsCoupleGuest,
         CoupleJoinDataMigrated = user.CoupleJoinDataMigrated,
-        EmailConfirmed = user.EmailConfirmed
+        EmailConfirmed = user.EmailConfirmed,
+        IsAdmin = _adminAccess.IsAdmin(user)
     };
 
     private async Task<AuthResponse> GenerateAuthResponseAsync(User user, CancellationToken cancellationToken)

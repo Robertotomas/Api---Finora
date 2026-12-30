@@ -112,6 +112,47 @@ public class PostmarkEmailService : IEmailService
         return SendAsync(toEmail, T("FinoraFlow — Desistência da subscrição confirmada"), html, $"{T("Olá,")}\n\n{done}\n\n{refund}\n\n{note}\n", cancellationToken);
     }
 
+    // Os dois emails do administrador são só em português: quem os recebe é o dono da app.
+    public Task SendFeedbackReceivedAsync(string toEmail, string type, string message, string? page, string? plan, string adminUrl, CancellationToken cancellationToken = default)
+    {
+        using var _ = Use(Pt);
+        var context = $"Página: {page ?? "—"} · Plano: {plan ?? "—"}";
+        var body =
+            EmailTemplate.Paragraph($"<strong>{WebUtility.HtmlEncode(type)}</strong>") +
+            EmailTemplate.Paragraph(Multiline(message)) +
+            EmailTemplate.Button("Abrir no backoffice", adminUrl) +
+            EmailTemplate.Muted(WebUtility.HtmlEncode(context));
+        var html = EmailTemplate.Render(type, "Novo pedido de um utilizador", body);
+        return SendAsync(toEmail, $"FinoraFlow — Novo pedido: {type}", html, $"{type}\n\n{message}\n\n{context}\n{adminUrl}\n", cancellationToken);
+    }
+
+    public Task SendAdminLockedAsync(string toEmail, string ip, CancellationToken cancellationToken = default)
+    {
+        using var _ = Use(Pt);
+        var text = $"Alguém com sessão iniciada na sua conta falhou várias vezes o código do backoffice, a partir do IP {ip}. O acesso ficou bloqueado durante 30 minutos.";
+        const string advice = "Se não foi você, mude já a sua palavra-passe: isso termina todas as outras sessões.";
+        var html = EmailTemplate.Render(text, "Tentativas falhadas no backoffice", EmailTemplate.Paragraph(WebUtility.HtmlEncode(text)) + EmailTemplate.Paragraph(advice));
+        return SendAsync(toEmail, "FinoraFlow — Alerta de segurança", html, $"{text}\n\n{advice}\n", cancellationToken);
+    }
+
+    public Task SendFeedbackReplyAsync(string toEmail, string message, string reply, string openUrl, string language, CancellationToken cancellationToken = default)
+    {
+        using var _ = Use(language);
+        var note = T("Para nos dizer mais alguma coisa, envie um novo pedido na app.");
+        var body =
+            EmailTemplate.Paragraph(T("Olá,")) +
+            EmailTemplate.Paragraph(Multiline(reply)) +
+            EmailTemplate.Button(T("Ver na app"), openUrl) +
+            EmailTemplate.Muted($"{T("O seu pedido:")}<br>{Multiline(message)}") +
+            EmailTemplate.Muted(note);
+        var html = EmailTemplate.Render(T("Respondemos ao seu pedido."), T("Resposta ao seu pedido"), body);
+        var text = $"{T("Olá,")}\n\n{reply}\n\n{T("O seu pedido:")}\n{message}\n\n{note}\n{openUrl}\n";
+        return SendAsync(toEmail, T("FinoraFlow — Resposta ao seu pedido"), html, text, cancellationToken);
+    }
+
+    /// <summary>Texto escrito por uma pessoa: escapado e com as quebras de linha mantidas.</summary>
+    private static string Multiline(string text) => WebUtility.HtmlEncode(text.ReplaceLineEndings("\n")).Replace("\n", "<br>");
+
     private async Task SendAsync(string to, string subject, string htmlBody, string textBody, CancellationToken cancellationToken)
     {
         var token = _options.ServerToken?.Trim() ?? string.Empty;

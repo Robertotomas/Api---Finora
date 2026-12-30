@@ -11,6 +11,13 @@ public static class StripeSubscriptionRules
     /// </summary>
     public static bool IsLive(string? status) => status is "active" or "trialing" or "past_due";
 
+    /// <summary>Valor por mês de um item de subscrição (anual = 1/12).</summary>
+    public static long MonthlyCents(long unitAmount, long quantity, string? interval, long intervalCount)
+    {
+        var months = (interval == "year" ? 12 : 1) * Math.Max(1, intervalCount);
+        return (long)Math.Round((decimal)unitAmount * quantity / months, MidpointRounding.AwayFromZero);
+    }
+
     /// <summary>A subscrição que manda no plano: a mais recente das que dão acesso; null = Free.</summary>
     public static StripeSubscription? PickLive(IEnumerable<StripeSubscription> subscriptions) =>
         subscriptions.Where(s => IsLive(s.Status)).OrderByDescending(s => s.Created).FirstOrDefault();
