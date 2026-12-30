@@ -38,6 +38,7 @@ public class ApplicationDbContext : DbContext
     public DbSet<FeedbackTicket> FeedbackTickets => Set<FeedbackTicket>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementRead> AnnouncementReads => Set<AnnouncementRead>();
+    public DbSet<EmailDelivery> EmailDeliveries => Set<EmailDelivery>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -338,6 +339,14 @@ public class ApplicationDbContext : DbContext
                 .WithOne()
                 .HasForeignKey<AnnouncementRead>(e => e.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<EmailDelivery>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Kind).HasMaxLength(60);
+            entity.Property(e => e.Error).HasMaxLength(300);
+            entity.HasIndex(e => e.CreatedAt);
         });
 
         modelBuilder.Entity<Asset>(entity =>

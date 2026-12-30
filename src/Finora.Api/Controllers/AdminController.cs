@@ -76,6 +76,11 @@ public class AdminController(
     [HttpGet("stats")]
     public async Task<IActionResult> Stats(CancellationToken ct) => Ok(await stats.GetAsync(ct));
 
+    /// <summary>Emails, cotações e relatórios. Também lida pelo sino, de minuto a minuto.</summary>
+    [HttpGet("health")]
+    [AutomaticRequest]
+    public async Task<IActionResult> Health(CancellationToken ct) => Ok(await stats.GetHealthAsync(ct));
+
     /// <summary>À parte das estatísticas: depende do Stripe, que pode falhar ou demorar.</summary>
     [HttpGet("revenue")]
     public async Task<IActionResult> Revenue(CancellationToken ct)

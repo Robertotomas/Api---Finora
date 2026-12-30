@@ -12,6 +12,11 @@ public sealed class BackgroundTaskQueue : IBackgroundTaskQueue
     /// <summary>Espera antes de cada nova tentativa (1.ª execução + 2 tentativas).</summary>
     public static readonly IReadOnlyList<TimeSpan> DefaultRetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10)];
 
+    private static readonly AsyncLocal<bool> RetryAhead = new();
+
+    /// <summary>true dentro de uma tarefa que, se falhar agora, volta a ser tentada (a falha ainda não é definitiva).</summary>
+    public static bool WillRetry => RetryAhead.Value;
+
     private sealed record WorkItem(string Description, Func<IServiceProvider, CancellationToken, Task> Work);
 
     private readonly Channel<WorkItem> _channel;
@@ -54,6 +59,7 @@ public sealed class BackgroundTaskQueue : IBackgroundTaskQueue
     {
         for (var attempt = 0; ; attempt++)
         {
+            RetryAhead.Value = attempt < _retryDelays.Count;
             try
             {
                 await runInScope(item.Work, cancellationToken);

@@ -72,10 +72,67 @@ public class AdminStatsService(
         int Paid(SubscriptionPlan plan) => paid.FirstOrDefault(p => p.Key == plan)?.Count ?? 0;
         var (pro, couple) = (Paid(SubscriptionPlan.Pro), Paid(SubscriptionPlan.Couple));
 
+        // Percurso desde o registo. Os convidados de um casal ficam de fora: entram num agregado já montado.
+        var funnel = await Many<AdminFunnelStats>($"""
+            with people as (
+                select u."CreatedAt" as created, u."EmailConfirmed" as confirmed,
+                       exists (select 1 from "Accounts" a where a."HouseholdId" = u."HouseholdId") as account,
+                       exists (select 1 from "Transactions" t where t."HouseholdId" = u."HouseholdId")
+                           or exists (select 1 from "RecurringTransactions" r where r."HouseholdId" = u."HouseholdId") as movement,
+                       exists (select 1 from "Subscriptions" s where s."HouseholdId" = u."HouseholdId"
+                           and s."Plan" <> {(int)SubscriptionPlan.Free} and s."StripeSubscriptionId" is not null) as paid
+                from "Users" u where lower(u."Email") <> {admin} and not u."IsCoupleGuest")
+            select p.days as "Days",
+                   count(u.created)::int as "Registered",
+                   (count(*) filter (where u.confirmed))::int as "Confirmed",
+                   (count(*) filter (where u.account))::int as "WithAccount",
+                   (count(*) filter (where u.movement))::int as "WithTransaction",
+                   (count(*) filter (where u.paid))::int as "Paid"
+            from (values (30), (90), (0)) p(days)
+            left join people u on p.days = 0 or u.created > now() - make_interval(days => p.days)
+            group by p.days
+            """, ct);
+
         var openFeedback = await db.FeedbackTickets.CountAsync(t => t.Status != FeedbackStatus.Closed, ct);
 
         return new AdminStatsDto(users, months, new AdminPlanStats(Math.Max(0, householdCount - pro - couple), pro, couple),
-            openFeedback, await GetDatabaseAsync(ct));
+            funnel, openFeedback, await GetDatabaseAsync(ct));
+    }
+
+    public async Task<AdminHealthDto> GetHealthAsync(CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+
+        var emails = db.EmailDeliveries.AsNoTracking().Where(e => e.CreatedAt > now.AddDays(-7));
+        var sent = await emails.CountAsync(e => e.Error == null, ct);
+        var failed = await emails.CountAsync(e => e.Error != null, ct);
+        var lastSent = await emails.Where(e => e.Error == null).MaxAsync(e => (DateTime?)e.CreatedAt, ct);
+        var lastFailure = await emails.Where(e => e.Error != null).OrderByDescending(e => e.CreatedAt).FirstOrDefaultAsync(ct);
+
+        var symbols = db.InvestmentHoldings.Where(h => h.ProviderSymbol != "").Select(h => h.ProviderSymbol).Distinct();
+        var totalSymbols = await symbols.CountAsync(ct);
+        var quoteDates = await db.InstrumentQuotes.Where(q => symbols.Contains(q.ProviderSymbol))
+            .Select(q => q.UpdatedAt ?? q.CreatedAt).ToListAsync(ct);
+        DateTime? lastQuote = quoteDates.Count == 0 ? null : quoteDates.Max();
+        var updatedSymbols = quoteDates.Count(d => now - d <= SystemHealthRules.QuoteMaxAge);
+
+        // Mesma regra do gerador: só agregados com plano pago ativo e com alguém lá dentro.
+        var plans = (await db.Subscriptions.AsNoTracking()
+                .Where(s => s.Status == SubscriptionStatus.Active && s.Household.Users.Any())
+                .Select(s => new { s.HouseholdId, s.Plan, s.StartedAt }).ToListAsync(ct))
+            .GroupBy(s => s.HouseholdId).Select(g => g.MaxBy(s => s.StartedAt)!)
+            .Where(s => s.Plan != SubscriptionPlan.Free)
+            .Select(s => (s.HouseholdId, s.StartedAt)).ToList();
+        var reports = await db.MonthlyReports.AsNoTracking().Select(r => new { r.HouseholdId, r.Year, r.Month }).ToListAsync(ct);
+        var lastReport = await db.MonthlyReports.MaxAsync(r => (DateTime?)r.GeneratedAt, ct);
+        var missing = SystemHealthRules.MissingReports(plans, reports.Select(r => (r.HouseholdId, r.Year, r.Month)).ToHashSet(),
+            TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.FindSystemTimeZoneById("Europe/Lisbon")));
+
+        return new AdminHealthDto(
+            new AdminEmailHealth(SystemHealthRules.Emails(lastSent, lastFailure?.CreatedAt, now), sent, failed,
+                lastSent, lastFailure?.CreatedAt, lastFailure?.Kind, lastFailure?.Error),
+            new AdminQuoteHealth(SystemHealthRules.Quotes(lastQuote, updatedSymbols, totalSymbols, now), lastQuote, updatedSymbols, totalSymbols),
+            new AdminReportHealth(SystemHealthRules.Reports(missing), missing, lastReport));
     }
 
     private async Task<AdminDatabaseStats> GetDatabaseAsync(CancellationToken ct)
