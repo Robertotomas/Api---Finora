@@ -146,6 +146,9 @@ public class SubscriptionService : ISubscriptionService
         return active.StartedAt;
     }
 
+    public Task<DateTime?> GetFirstPaidPlanStartDateAsync(Guid householdId, CancellationToken cancellationToken = default) =>
+        _subscriptionRepository.GetFirstPaidStartAsync(householdId, cancellationToken);
+
     public async Task SyncStripeSubscriptionAsync(
         Guid householdId,
         SubscriptionPlan plan,

@@ -2,6 +2,7 @@ using Finora.Api.Extensions;
 using Finora.Application.DTOs.Reports;
 using Finora.Application.Exceptions;
 using Finora.Application.Interfaces;
+using Finora.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -95,7 +96,9 @@ public class ReportsController : ControllerBase
         if (pdfBytes == null)
             return NotFound();
 
-        var fileName = $"finora-relatorio-{report.Year}-{report.Month:00}.pdf";
+        var fileName = report.Month == MonthlyReport.WholeYear
+            ? $"finora-relatorio-{report.Year}.pdf"
+            : $"finora-relatorio-{report.Year}-{report.Month:00}.pdf";
         return File(pdfBytes, "application/pdf", fileName);
     }
 
@@ -131,7 +134,7 @@ public class ReportsController : ControllerBase
         }
     }
 
-    /// <summary>Debug: generate PDF for a month (Development only).</summary>
+    /// <summary>Debug: generate PDF for a month, or for the whole year with month=0 (Development only).</summary>
     [HttpPost("generate")]
     [EnableRateLimiting("reports")]
     [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]

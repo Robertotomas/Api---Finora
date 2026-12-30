@@ -24,6 +24,11 @@ public class SubscriptionRepository : ISubscriptionRepository
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    public Task<DateTime?> GetFirstPaidStartAsync(Guid householdId, CancellationToken cancellationToken = default) =>
+        _context.Subscriptions
+            .Where(s => s.HouseholdId == householdId && s.Plan != SubscriptionPlan.Free)
+            .MinAsync(s => (DateTime?)s.StartedAt, cancellationToken);
+
     public async Task<Subscription> CreateAsync(Subscription subscription, CancellationToken cancellationToken = default)
     {
         _context.Subscriptions.Add(subscription);

@@ -117,12 +117,28 @@ public class AdminStatsService(
         var updatedSymbols = quoteDates.Count(d => now - d <= SystemHealthRules.QuoteMaxAge);
 
         // Mesma regra do gerador: só agregados com plano pago ativo e com alguém lá dentro.
-        var plans = (await db.Subscriptions.AsNoTracking()
+        var paying = (await db.Subscriptions.AsNoTracking()
                 .Where(s => s.Status == SubscriptionStatus.Active && s.Household.Users.Any())
-                .Select(s => new { s.HouseholdId, s.Plan, s.StartedAt }).ToListAsync(ct))
+                .Select(s => new
+                {
+                    s.HouseholdId, s.Plan, s.StartedAt,
+                    First = db.Subscriptions.Where(o => o.HouseholdId == s.HouseholdId && o.Plan != SubscriptionPlan.Free).Min(o => (DateTime?)o.StartedAt)
+                }).ToListAsync(ct))
             .GroupBy(s => s.HouseholdId).Select(g => g.MaxBy(s => s.StartedAt)!)
             .Where(s => s.Plan != SubscriptionPlan.Free)
-            .Select(s => (s.HouseholdId, s.StartedAt)).ToList();
+            .ToList();
+        var payingIds = paying.Select(p => p.HouseholdId).ToList();
+        var dataYears = (await db.Transactions.Where(t => payingIds.Contains(t.HouseholdId))
+            .Select(t => new { t.HouseholdId, t.Date.Year }).Distinct().ToListAsync(ct)).Select(t => (t.HouseholdId, t.Year)).ToHashSet();
+        var recurringSince = await db.RecurringTransactions.Where(r => payingIds.Contains(r.HouseholdId))
+            .GroupBy(r => r.HouseholdId).Select(g => new { g.Key, Year = g.Min(r => r.StartYear) }).ToDictionaryAsync(g => g.Key, g => g.Year, ct);
+        var plans = paying.Select(p =>
+        {
+            var first = p.First ?? p.StartedAt;
+            var before = first.Year - 1;
+            var hasData = dataYears.Contains((p.HouseholdId, before)) || recurringSince.TryGetValue(p.HouseholdId, out var since) && since <= before;
+            return (p.HouseholdId, p.StartedAt, first, hasData);
+        });
         var reports = await db.MonthlyReports.AsNoTracking().Select(r => new { r.HouseholdId, r.Year, r.Month }).ToListAsync(ct);
         var lastReport = await db.MonthlyReports.MaxAsync(r => (DateTime?)r.GeneratedAt, ct);
         var missing = SystemHealthRules.MissingReports(plans, reports.Select(r => (r.HouseholdId, r.Year, r.Month)).ToHashSet(),

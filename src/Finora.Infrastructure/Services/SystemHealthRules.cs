@@ -1,3 +1,5 @@
+using Finora.Domain.Entities;
+
 namespace Finora.Infrastructure.Services;
 
 /// <summary>Quando é que a "Saúde do sistema" do backoffice dá alerta. Lógica pura, testável.</summary>
@@ -33,11 +35,12 @@ public static class SystemHealthRules
 
     public static string Reports(int missing) => missing > 0 ? Error : Ok;
 
-    /// <summary>Relatórios que já deviam existir e não existem.</summary>
+    /// <summary>Relatórios (mensais e anuais) que já deviam existir e não existem.</summary>
     public static int MissingReports(
-        IEnumerable<(Guid HouseholdId, DateTime PlanStart)> plans,
+        IEnumerable<(Guid HouseholdId, DateTime PlanStart, DateTime FirstPlanStart, bool HasDataYearBefore)> plans,
         IReadOnlySet<(Guid HouseholdId, int Year, int Month)> existing,
         DateTime localNow) =>
         plans.Sum(p => ReportSchedule.DueMonths(p.PlanStart, localNow.AddDays(-ReportGraceDays))
+            .Concat(ReportSchedule.DueYears(p.FirstPlanStart, p.HasDataYearBefore, localNow.AddDays(-ReportGraceDays)).Select(y => (Year: y, Month: MonthlyReport.WholeYear)))
             .Count(m => !existing.Contains((p.HouseholdId, m.Year, m.Month))));
 }

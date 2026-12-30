@@ -50,6 +50,7 @@ public class NotificationGenerationService : INotificationGenerationService
 
                 await CheckBudgetExceededAsync(hid, localNow, cancellationToken);
                 await CheckMonthCloseAsync(hid, localNow, cancellationToken);
+                await CheckYearCloseAsync(hid, localNow, cancellationToken);
                 await CheckMonthlyPlanReminderAsync(hid, localNow, cancellationToken);
                 await CheckSubscriptionExpiredAsync(hid, DateTime.UtcNow, cancellationToken);
                 // Rede de segurança para quem fecha o separador em vez de sair da página dos planos.
@@ -205,6 +206,33 @@ public class NotificationGenerationService : INotificationGenerationService
         }, ct);
 
         _logger.LogInformation("Month close notification created for household {HouseholdId}.", householdId);
+    }
+
+    /// <summary>Avisa em janeiro, só depois de o relatório anual existir (e se houve atividade nesse ano).</summary>
+    private async Task CheckYearCloseAsync(Guid householdId, DateTime now, CancellationToken ct)
+    {
+        if (now.Month != 1) return;
+        var year = now.Year - 1;
+
+        var dedupKey = $"year-close:{householdId}:{year}";
+        if (await _notificationRepo.ExistsByDeduplicationKeyAsync(dedupKey, ct)) return;
+        if (!await _subscriptionService.CanAccessMonthlyReportsAsync(householdId, ct)) return;
+        if (!await _db.MonthlyReports.AnyAsync(r => r.HouseholdId == householdId && r.Year == year && r.Month == MonthlyReport.WholeYear, ct)) return;
+
+        var hadActivity = await _db.Transactions.AnyAsync(t => t.HouseholdId == householdId && t.Date.Year == year, ct)
+            || await _db.RecurringTransactions.AnyAsync(r => r.HouseholdId == householdId && r.StartYear <= year, ct);
+        if (!hadActivity) return;
+
+        await _notificationRepo.AddAsync(new Notification
+        {
+            Id = Guid.NewGuid(),
+            HouseholdId = householdId,
+            Type = NotificationType.YearClose,
+            Message = $"O resumo do seu ano de {year} está pronto. Consulte em Relatórios.",
+            RedirectUrl = "/reports",
+            DeduplicationKey = dedupKey,
+            CreatedAt = DateTime.UtcNow
+        }, ct);
     }
 
     private async Task CheckMonthlyPlanReminderAsync(Guid householdId, DateTime now, CancellationToken ct)

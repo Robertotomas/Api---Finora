@@ -1,3 +1,4 @@
+using Finora.Application.DTOs.Investment;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -16,14 +17,14 @@ using static Finora.Domain.Localization.Texts;
 
 namespace Finora.Infrastructure.Services;
 
-public class MonthlyReportGenerationService : IMonthlyReportGenerationService
+public partial class MonthlyReportGenerationService : IMonthlyReportGenerationService
 {
     /// <summary>
     /// Current version of the HTML/PDF template. Bump this whenever <see cref="BuildHtmlDocument"/>
     /// changes layout — the background generator re-renders any stored report whose
     /// <see cref="MonthlyReport.TemplateVersion"/> is lower, so existing PDFs pick up the new layout.
     /// </summary>
-    public const int CurrentTemplateVersion = 7; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app; v7: "fundos livres" (antes "por investir")
+    public const int CurrentTemplateVersion = 8; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app; v7: "fundos livres" (antes "por investir"); v8: resultado do mês com vendas e dividendos
 
     private readonly IDashboardService _dashboardService;
     private readonly IMonthlyReportRepository _monthlyReportRepository;
@@ -35,6 +36,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     private readonly IFileStorageService _fileStorage;
     private readonly IInvestmentService _investmentService;
     private readonly IAssetRepository _assetRepository;
+    private readonly ISavingsObjectiveRepository _objectiveRepository;
     private readonly IConfiguration _configuration;
     private readonly ILogger<MonthlyReportGenerationService> _logger;
 
@@ -54,6 +56,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         IFileStorageService fileStorage,
         IInvestmentService investmentService,
         IAssetRepository assetRepository,
+        ISavingsObjectiveRepository objectiveRepository,
         IConfiguration configuration,
         ILogger<MonthlyReportGenerationService> logger)
     {
@@ -67,6 +70,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         _fileStorage = fileStorage;
         _investmentService = investmentService;
         _assetRepository = assetRepository;
+        _objectiveRepository = objectiveRepository;
         _configuration = configuration;
         _logger = logger;
     }
@@ -110,7 +114,13 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             _logger.LogInformation("Household {Id}: plan start {Year}-{Month:00}, checking up to {CurYear}-{CurMonth:00} (exclusive)",
                 householdId, startDate.Year, startDate.Month, localNow.Year, localNow.Month);
 
-            foreach (var (reportYear, reportMonth) in ReportSchedule.DueMonths(startDate, localNow))
+            // O anual conta desde o 1.º plano pago: mudar de plano em janeiro não pode fazer perder o ano que acabou.
+            var firstStart = await _subscriptionService.GetFirstPaidPlanStartDateAsync(householdId, cancellationToken) ?? startDate;
+            var hasDataYearBefore = await HasDataInYearAsync(householdId, firstStart.Year - 1, cancellationToken);
+            var due = ReportSchedule.DueMonths(startDate, localNow)
+                .Concat(ReportSchedule.DueYears(firstStart, hasDataYearBefore, localNow).Select(y => (Year: y, Month: MonthlyReport.WholeYear)));
+
+            foreach (var (reportYear, reportMonth) in due)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -118,7 +128,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
                     .FirstOrDefault();
 
                 // Up-to-date report already exists → nothing to do.
-                if (existing != null && existing.TemplateVersion >= CurrentTemplateVersion)
+                if (existing != null && existing.TemplateVersion >= TemplateVersionFor(reportMonth))
                 {
                     _logger.LogInformation("Report {Year}-{Month:00} already up to date (v{Version}), skipping", reportYear, reportMonth, existing.TemplateVersion);
                     continue;
@@ -129,7 +139,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
                     if (existing != null)
                     {
                         // Stale layout → re-render in place with the current template.
-                        _logger.LogInformation("Report {Year}-{Month:00} on old template (v{Old} < v{Cur}), re-rendering...", reportYear, reportMonth, existing.TemplateVersion, CurrentTemplateVersion);
+                        _logger.LogInformation("Report {Year}-{Month:00} on old template (v{Old} < v{Cur}), re-rendering...", reportYear, reportMonth, existing.TemplateVersion, TemplateVersionFor(reportMonth));
                         await RegenerateReportAsync(existing.Id, householdId, anchorUser.Id, maxRenderWait: null, cancellationToken);
                         _logger.LogInformation("Re-rendered report for household {HouseholdId}: {Year}-{Month:00}", householdId, reportYear, reportMonth);
                     }
@@ -156,7 +166,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         int month,
         CancellationToken cancellationToken = default)
     {
-        if (year < 2000 || year > 2100 || month < 1 || month > 12)
+        if (year < 2000 || year > 2100 || month < MonthlyReport.WholeYear || month > 12)
             return null;
         using var _ = Use((await _userRepository.GetByIdAsync(actingUserId, cancellationToken))?.Language);
 
@@ -170,24 +180,10 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             return existing?.Id;
         }
 
-        var dashboard = await _dashboardService.GetDashboardAsync(
-            householdId,
-            actingUserId,
-            year,
-            month,
-            trendMonths: 120,
-            cancellationToken);
-
-        // Filter data to only include information up to the report month
-        dashboard = CapDashboardToMonth(dashboard, year, month);
-
-        var memberBreakdown = await BuildMemberBreakdownAsync(householdId, year, month, cancellationToken);
-        var extras = await BuildExtrasAsync(householdId, actingUserId, year, month, dashboard, cancellationToken);
-
-        var fileName = $"{year}-{month:00}.pdf";
+        var fileName = month == MonthlyReport.WholeYear ? $"{year}.pdf" : $"{year}-{month:00}.pdf";
         var relativePath = $"reports/{householdId:N}/{fileName}";
 
-        var html = BuildHtmlDocument(dashboard, year, month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
+        var html = await BuildHtmlAsync(householdId, actingUserId, year, month, cancellationToken);
         var pdfBytes = await RenderGate.Shared.RunAsync(() => RenderPdfAsync(html, cancellationToken), maxWait: null, cancellationToken);
 
         await _fileStorage.UploadAsync(relativePath, pdfBytes, "application/pdf", cancellationToken);
@@ -201,7 +197,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             GeneratedAt = DateTime.UtcNow,
             FileRelativePath = relativePath,
             FileSizeBytes = pdfBytes.LongLength,
-            TemplateVersion = CurrentTemplateVersion,
+            TemplateVersion = TemplateVersionFor(month),
             CreatedAt = DateTime.UtcNow
         };
 
@@ -234,20 +230,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         if (!await _subscriptionService.CanAccessMonthlyReportsAsync(householdId, cancellationToken))
             return null;
 
-        var dashboard = await _dashboardService.GetDashboardAsync(
-            householdId,
-            actingUserId,
-            report.Year,
-            report.Month,
-            trendMonths: 120,
-            cancellationToken);
-
-        dashboard = CapDashboardToMonth(dashboard, report.Year, report.Month);
-
-        var memberBreakdown = await BuildMemberBreakdownAsync(householdId, report.Year, report.Month, cancellationToken);
-        var extras = await BuildExtrasAsync(householdId, actingUserId, report.Year, report.Month, dashboard, cancellationToken);
-
-        var html = BuildHtmlDocument(dashboard, report.Year, report.Month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
+        var html = await BuildHtmlAsync(householdId, actingUserId, report.Year, report.Month, cancellationToken);
         var pdfBytes = await RenderGate.Shared.RunAsync(() => RenderPdfAsync(html, cancellationToken), maxRenderWait, cancellationToken);
         await _fileStorage.UploadAsync(report.FileRelativePath, pdfBytes, "application/pdf", cancellationToken);
 
@@ -256,7 +239,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             reportId,
             generatedAt,
             pdfBytes.LongLength,
-            CurrentTemplateVersion,
+            TemplateVersionFor(report.Month),
             cancellationToken);
         if (!ok)
             return null;
@@ -269,6 +252,28 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             GeneratedAt = generatedAt,
             FileSizeBytes = pdfBytes.LongLength
         };
+    }
+
+    /// <summary>Movimentos nesse ano, ou recorrentes que já tinham começado.</summary>
+    private async Task<bool> HasDataInYearAsync(Guid householdId, int year, CancellationToken ct)
+    {
+        var start = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var any = await _transactionRepository.GetByHouseholdAsync(householdId, null, start, start.AddYears(1).AddTicks(-1), 1, ct);
+        return any.Count > 0 || await _recurringRepository.GetMinimumStartMonthAsync(householdId, ct) is { } first && first.Year <= year;
+    }
+
+    private static int TemplateVersionFor(int month) => month == MonthlyReport.WholeYear ? AnnualTemplateVersion : CurrentTemplateVersion;
+
+    private async Task<string> BuildHtmlAsync(Guid householdId, Guid actingUserId, int year, int month, CancellationToken ct)
+    {
+        if (month == MonthlyReport.WholeYear)
+            return await BuildAnnualHtmlAsync(householdId, actingUserId, year, ct);
+
+        var dashboard = CapDashboardToMonth(
+            await _dashboardService.GetDashboardAsync(householdId, actingUserId, year, month, trendMonths: 120, ct), year, month);
+        var memberBreakdown = await BuildMemberBreakdownAsync(householdId, year, month, month, ct);
+        var extras = await BuildExtrasAsync(householdId, actingUserId, year, month, dashboard, ct);
+        return BuildHtmlDocument(dashboard, year, month, memberBreakdown, extras, _configuration["LogoDev:Token"]);
     }
 
     /// <summary>
@@ -287,21 +292,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             var period = await _investmentService.GetPeriodAsync(householdId, start, end, ct);
             var assets = await _assetRepository.GetByHouseholdIdAsync(householdId, ct);
 
-            // ── Investimentos ──
-            InvestmentsReportSection? inv = null;
-            var held = period?.Holdings.Where(h => h.HeldInPeriod).ToList() ?? new();
-            if (period != null && held.Count > 0)
-            {
-                var (abs, pct) = PortfolioPeriodMath.PeriodChange(period.StartValueEur, period.StartCostEur, period.EndValueEur, period.EndCostEur);
-                var movers = held.Select(h =>
-                {
-                    var (c, p) = PortfolioPeriodMath.PeriodChange(h.StartValueEur, h.StartCostEur, h.EndValueEur, h.EndCostEur);
-                    return new InvestmentMoverItem(string.IsNullOrWhiteSpace(h.Name) ? h.Symbol : h.Name, h.Symbol, Math.Round(c, 2), p);
-                });
-                var (gainers, losers) = PortfolioPeriodMath.TopMovers(movers, m => m.Change);
-                inv = new InvestmentsReportSection(period.EndValueEur, period.EndCostEur, period.EndCashEur, abs, pct,
-                    period.NetDepositsEur, gainers, losers);
-            }
+            var inv = BuildInvestmentsSection(period);
 
             // ── Património (só se houver investimentos ou bens; senão é igual às contas, já mostradas) ──
             NetWorthReportSection? netWorth = null;
@@ -342,6 +333,25 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             _logger.LogWarning(ex, "Report extras (net worth/investments) failed for household {HouseholdId} {Year}-{Month:00}; rendering without them", householdId, year, month);
             return null;
         }
+    }
+
+    /// <summary>Resumo da carteira no período; null se não houve posições. O resultado inclui vendas e dividendos.</summary>
+    private static InvestmentsReportSection? BuildInvestmentsSection(InvestmentPeriodDto? period)
+    {
+        var held = period?.Holdings.Where(h => h.HeldInPeriod).ToList();
+        if (period == null || held is not { Count: > 0 }) return null;
+
+        var (change, changePct) = PortfolioPeriodMath.TotalReturn(period.StartValueEur, period.StartCostEur, period.EndValueEur, period.EndCostEur,
+            period.RealizedEur, period.RealizedCostEur, period.DividendsEur);
+        var movers = held.Select(h =>
+        {
+            var (c, p) = PortfolioPeriodMath.TotalReturn(h.StartValueEur, h.StartCostEur, h.EndValueEur, h.EndCostEur,
+                h.RealizedEur, h.RealizedCostEur, h.DividendsEur);
+            return new InvestmentMoverItem(string.IsNullOrWhiteSpace(h.Name) ? h.Symbol : h.Name, h.Symbol, Math.Round(c, 2), p);
+        });
+        var (gainers, losers) = PortfolioPeriodMath.TopMovers(movers, m => m.Change);
+        return new InvestmentsReportSection(period.EndValueEur, period.EndCostEur, period.EndCashEur, change, changePct,
+            period.NetDepositsEur, gainers, losers, period.RealizedEur, period.DividendsEur);
     }
 
     private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
@@ -402,12 +412,12 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     }
 
     /// <summary>
-    /// Repartição de receitas/despesas do mês por membro responsável (movimentos via splits +
+    /// Repartição de receitas/despesas do período (meses de um ano) por membro responsável (movimentos via splits +
     /// recorrentes via ResponsibleUserId). O que não tem responsável (e transferências não contam)
     /// cai em "Sem responsável". Devolve null fora do Couple (menos de 2 membros).
     /// As somas reconciliam com os KPIs do agregado (mesmo conjunto de movimentos/recorrentes do mês).
     /// </summary>
-    private async Task<IReadOnlyList<MemberRow>?> BuildMemberBreakdownAsync(Guid householdId, int year, int month, CancellationToken ct)
+    private async Task<IReadOnlyList<MemberRow>?> BuildMemberBreakdownAsync(Guid householdId, int year, int fromMonth, int toMonth, CancellationToken ct)
     {
         var members = await _userRepository.GetByHouseholdIdAsync(householdId, ct);
         if (members.Count < 2)
@@ -424,8 +434,8 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             dict[key] = dict.GetValueOrDefault(key) + amount;
         }
 
-        var start = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
-        var end = start.AddMonths(1).AddTicks(-1);
+        var start = new DateTime(year, fromMonth, 1, 0, 0, 0, DateTimeKind.Utc);
+        var end = new DateTime(year, toMonth, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1).AddTicks(-1);
 
         var txs = await _transactionRepository.GetByHouseholdAsync(householdId, null, start, end, null, ct);
         foreach (var t in txs)
@@ -437,13 +447,15 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
             Add(t.Type, responsible, t.Amount);
         }
 
-        var recs = await _recurringRepository.GetActiveForMonthAsync(householdId, year, month, ct);
-        foreach (var r in recs)
+        for (var month = fromMonth; month <= toMonth; month++)
         {
-            if (r.Type == TransactionType.Transfer) continue;
-            var amount = r.AmountForMonth(month);
-            if (amount == 0m) continue;
-            Add(r.Type, r.ResponsibleUserId, amount);
+            foreach (var r in await _recurringRepository.GetActiveForMonthAsync(householdId, year, month, ct))
+            {
+                if (r.Type == TransactionType.Transfer) continue;
+                var amount = r.AmountForMonth(month);
+                if (amount == 0m) continue;
+                Add(r.Type, r.ResponsibleUserId, amount);
+            }
         }
 
         var rows = new List<MemberRow>();
@@ -570,6 +582,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         tr:last-child td{border-bottom:0;}
         th+th,td+td{padding-left:12px;}
         .r{text-align:right;}
+        td.row-tight{padding-top:3px;padding-bottom:3px;}
         .strong{font-weight:600;color:#0f172a;}
         .neg{color:#dc2626;}
         .name-cell{display:flex;align-items:center;gap:10px;}
@@ -654,7 +667,7 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
           t.years.forEach((yy,i)=>{if(yy===last){o.labels.push(t.labels[i]);o.income.push(t.income[i]);o.expenses.push(t.expenses[i]);}});
           return o;}
         function scales(){return{
-          x:{grid:{display:false},border:{display:false},ticks:{color:C.axis,font:FONT,padding:8,maxRotation:0,autoSkip:true,maxTicksLimit:7}},
+          x:{grid:{display:false},border:{display:false},ticks:{color:C.axis,font:FONT,padding:8,maxRotation:0,autoSkip:true,maxTicksLimit:D.xTicks}},
           y:{beginAtZero:true,grid:{color:C.grid,drawTicks:false},border:{display:false,dash:[3,3]},ticks:{color:C.axis,font:FONT,padding:8,maxTicksLimit:5,callback:v=>compact(Number(v))}}};}
         const BASE={responsive:true,maintainAspectRatio:false,animation:false,devicePixelRatio:2,events:[]};
         function donut(id,s){const el=document.getElementById(id);if(!el||!s.data.length)return;
@@ -720,18 +733,11 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         var monthTitle = char.ToUpper(monthName[0], culture) + monthName.Substring(1);
         var cur = d.Currency;
 
-        var expColors = DonutColors(d.ExpensesByCategory.Select(x => x.Category));
-        var incColors = DonutColors(d.IncomeByCategory.Select(x => x.Category));
-        var expItems = d.ExpensesByCategory.Select((x, i) => new CatItem(x.CategoryName, x.Amount, x.Percentage, expColors[i])).ToList();
-        var incItems = d.IncomeByCategory.Select((x, i) => new CatItem(x.CategoryName, x.Amount, x.Percentage, incColors[i])).ToList();
+        var expItems = CategoryItems(d.ExpensesByCategory.Select(x => (x.Category, x.CategoryName, x.Amount, x.Percentage)));
+        var incItems = CategoryItems(d.IncomeByCategory.Select(x => (x.Category, x.CategoryName, x.Amount, x.Percentage)));
 
         var sb = new StringBuilder();
-        sb.AppendLine($"<!DOCTYPE html><html lang=\"{Current}\"><head><meta charset=\"utf-8\"/>");
-        sb.AppendLine("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"/><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin/>");
-        sb.AppendLine("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap\"/>");
-        sb.Append("<style>").Append(ReportCss).AppendLine("</style>");
-        sb.AppendLine("<script src=\"https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js\"></script>");
-        sb.AppendLine("</head><body>");
+        AppendDocumentHead(sb);
 
         // ── Cabeçalho ──
         sb.AppendLine("<header class=\"report-header\"><div>");
@@ -764,55 +770,17 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
 
         // ── Património no fim do mês (contas + investimentos + bens e valores) ──
         if (extras?.NetWorth is { } nw)
-            AppendNetWorthCard(sb, nw, cur, year, month, MonthShort(prevYm.Month));
+            AppendNetWorthCard(sb, nw, cur, new DateOnly(year, month, DateTime.DaysInMonth(year, month)), T("Património no fim do mês"), vsPrev);
 
         // ── Investimentos (resumo do mês) ──
         if (extras?.Investments is { } inv)
-            AppendInvestmentsCard(sb, inv, cur);
+            AppendInvestmentsCard(sb, inv, cur, new InvestmentCardTexts(
+                T("Carteira no fim do mês, em euros."), T("Resultado do mês"), T("Depósitos no mês"),
+                T("Sem subidas este mês."), T("Sem descidas este mês.")));
 
         // ── Por membro (apenas Couple) ──
         if (memberBreakdown is { Count: > 0 })
-        {
-            var colors = new List<string>();
-            var ci = 0;
-            foreach (var r in memberBreakdown)
-                colors.Add(r.Name == T("Sem responsável") ? "#94a3b8" : SeriesLight[ci++ % SeriesLight.Length]);
-            var totalExp = memberBreakdown.Sum(r => r.Expenses);
-
-            sb.AppendLine("<section class=\"card\">");
-            sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Por membro")}</h2><div class=\"card-sub\">{T("Receitas e despesas atribuídas a cada responsável.")}</div></div></div>");
-            sb.AppendLine($"<table><thead><tr><th>{T("Membro")}</th><th class=\"r\">{T("Receitas")}</th><th class=\"r\">{T("Despesas")}</th><th class=\"r\">{T("Saldo")}</th></tr></thead><tbody>");
-            for (var i = 0; i < memberBreakdown.Count; i++)
-            {
-                var r = memberBreakdown[i];
-                sb.AppendLine(
-                    $"<tr><td><span class=\"name-cell\"><span class=\"dot\" style=\"background:{colors[i]}\"></span>{H(r.Name)}</span></td>" +
-                    $"<td class=\"r num\">{Money(r.Income, cur)}</td>" +
-                    $"<td class=\"r num\">{Money(r.Expenses, cur)}</td>" +
-                    $"<td class=\"r num strong{(r.Savings < 0 ? " neg" : "")}\">{Money(r.Savings, cur)}</td></tr>");
-            }
-            sb.AppendLine("</tbody></table>");
-
-            if (totalExp > 0)
-            {
-                sb.AppendLine($"<div class=\"split\"><div class=\"micro\">{T("Repartição das despesas")}</div><div class=\"split-bar\">");
-                for (var i = 0; i < memberBreakdown.Count; i++)
-                {
-                    if (memberBreakdown[i].Expenses <= 0) continue;
-                    var pct = ((double)(memberBreakdown[i].Expenses / totalExp) * 100).ToString("0.##", CultureInfo.InvariantCulture);
-                    sb.AppendLine($"<div style=\"width:{pct}%;background:{colors[i]}\"></div>");
-                }
-                sb.AppendLine("</div><div class=\"split-legend\">");
-                for (var i = 0; i < memberBreakdown.Count; i++)
-                {
-                    var r = memberBreakdown[i];
-                    if (r.Expenses <= 0) continue;
-                    sb.AppendLine($"<span class=\"item\"><span class=\"dot\" style=\"background:{colors[i]}\"></span>{H(r.Name)} <span class=\"muted num\">{Pct(r.Expenses / totalExp * 100m)}</span></span>");
-                }
-                sb.AppendLine("</div></div>");
-            }
-            sb.AppendLine("</section>");
-        }
+            AppendMembersCard(sb, memberBreakdown, cur);
 
         // ── Receitas / Despesas por categoria (donut + legenda HTML) ──
         AppendCategoryCard(sb, T("Receitas por categoria"), T("De onde veio o dinheiro este mês."), "cInc", incItems, cur, T("Sem receitas registadas neste mês."));
@@ -858,25 +826,91 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
 
         sb.AppendLine($"<footer class=\"report-footer\"><span>{T("Gerado automaticamente pelo FinoraFlow")}</span><span>{T("Relatório de {0} de {1}", H(monthName), year)}</span></footer>");
 
-        // ── Dados para os gráficos ──
+        AppendChartData(sb, cur, incItems, expItems, xTicks: 7, d.MonthlyTrend);
+        return sb.ToString();
+    }
+
+    private static List<CatItem> CategoryItems(IEnumerable<(TransactionCategory Category, string Name, decimal Amount, decimal Percentage)> categories)
+    {
+        var list = categories.ToList();
+        var colors = DonutColors(list.Select(x => x.Category));
+        return list.Select((x, i) => new CatItem(x.Name, x.Amount, x.Percentage, colors[i])).ToList();
+    }
+
+    private static void AppendDocumentHead(StringBuilder sb)
+    {
+        sb.AppendLine($"<!DOCTYPE html><html lang=\"{Current}\"><head><meta charset=\"utf-8\"/>");
+        sb.AppendLine("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"/><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin/>");
+        sb.AppendLine("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap\"/>");
+        sb.Append("<style>").Append(ReportCss).AppendLine("</style>");
+        sb.AppendLine("<script src=\"https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js\"></script>");
+        sb.AppendLine("</head><body>");
+    }
+
+    /// <summary>Dados dos gráficos (objeto <c>D</c>) + script. <paramref name="xTicks"/> = máximo de rótulos no eixo dos meses.</summary>
+    private static void AppendChartData(StringBuilder sb, string cur, IReadOnlyList<CatItem> incItems, IReadOnlyList<CatItem> expItems, int xTicks, IReadOnlyList<MonthlyTrendDto> trend)
+    {
         var data = new
         {
             currency = cur,
+            xTicks,
             locale = Culture.Name,
             t = new { income = T("Receitas"), expenses = T("Despesas"), totalIncome = T("Total receitas") },
             inc = new { labels = incItems.Select(x => x.Name), data = incItems.Select(x => (double)x.Amount), colors = incItems.Select(x => x.Color) },
             exp = new { labels = expItems.Select(x => x.Name), data = expItems.Select(x => (double)x.Amount), colors = expItems.Select(x => x.Color) },
             trend = new
             {
-                labels = d.MonthlyTrend.Select(x => x.Label),
-                income = d.MonthlyTrend.Select(x => (double)x.Income),
-                expenses = d.MonthlyTrend.Select(x => (double)x.Expenses),
-                years = d.MonthlyTrend.Select(x => x.Year),
+                labels = trend.Select(x => x.Label),
+                income = trend.Select(x => (double)x.Income),
+                expenses = trend.Select(x => (double)x.Expenses),
+                years = trend.Select(x => x.Year),
             },
         };
         sb.Append("<script>const D=").Append(JsonSerializer.Serialize(data, JsonHtmlSafe)).AppendLine(";");
         sb.Append(ReportJs).AppendLine("</script></body></html>");
-        return sb.ToString();
+    }
+
+    private static void AppendMembersCard(StringBuilder sb, IReadOnlyList<MemberRow> memberBreakdown, string cur)
+    {
+        var colors = new List<string>();
+        var ci = 0;
+        foreach (var r in memberBreakdown)
+            colors.Add(r.Name == T("Sem responsável") ? "#94a3b8" : SeriesLight[ci++ % SeriesLight.Length]);
+        var totalExp = memberBreakdown.Sum(r => r.Expenses);
+
+        sb.AppendLine("<section class=\"card\">");
+        sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Por membro")}</h2><div class=\"card-sub\">{T("Receitas e despesas atribuídas a cada responsável.")}</div></div></div>");
+        sb.AppendLine($"<table><thead><tr><th>{T("Membro")}</th><th class=\"r\">{T("Receitas")}</th><th class=\"r\">{T("Despesas")}</th><th class=\"r\">{T("Saldo")}</th></tr></thead><tbody>");
+        for (var i = 0; i < memberBreakdown.Count; i++)
+        {
+            var r = memberBreakdown[i];
+            sb.AppendLine(
+                $"<tr><td><span class=\"name-cell\"><span class=\"dot\" style=\"background:{colors[i]}\"></span>{H(r.Name)}</span></td>" +
+                $"<td class=\"r num\">{Money(r.Income, cur)}</td>" +
+                $"<td class=\"r num\">{Money(r.Expenses, cur)}</td>" +
+                $"<td class=\"r num strong{(r.Savings < 0 ? " neg" : "")}\">{Money(r.Savings, cur)}</td></tr>");
+        }
+        sb.AppendLine("</tbody></table>");
+
+        if (totalExp > 0)
+        {
+            sb.AppendLine($"<div class=\"split\"><div class=\"micro\">{T("Repartição das despesas")}</div><div class=\"split-bar\">");
+            for (var i = 0; i < memberBreakdown.Count; i++)
+            {
+                if (memberBreakdown[i].Expenses <= 0) continue;
+                var pct = ((double)(memberBreakdown[i].Expenses / totalExp) * 100).ToString("0.##", CultureInfo.InvariantCulture);
+                sb.AppendLine($"<div style=\"width:{pct}%;background:{colors[i]}\"></div>");
+            }
+            sb.AppendLine("</div><div class=\"split-legend\">");
+            for (var i = 0; i < memberBreakdown.Count; i++)
+            {
+                var r = memberBreakdown[i];
+                if (r.Expenses <= 0) continue;
+                sb.AppendLine($"<span class=\"item\"><span class=\"dot\" style=\"background:{colors[i]}\"></span>{H(r.Name)} <span class=\"muted num\">{Pct(r.Expenses / totalExp * 100m)}</span></span>");
+            }
+            sb.AppendLine("</div></div>");
+        }
+        sb.AppendLine("</section>");
     }
 
     /// <summary>
@@ -915,20 +949,19 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
     private static string SignedPct(decimal v)
         => v > 0 ? "+" + Pct(v) : v < 0 ? "−" + Pct(-v) : Pct(0m);
 
-    private static void AppendNetWorthCard(StringBuilder sb, NetWorthReportSection nw, string cur, int year, int month, string prevShort)
+    private static void AppendNetWorthCard(StringBuilder sb, NetWorthReportSection nw, string cur, DateOnly end, string title, string? vsLabel)
     {
-        var lastDay = DateTime.DaysInMonth(year, month);
         sb.AppendLine("<section class=\"card\">");
-        sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Património no fim do mês")}</h2><div class=\"card-sub\">{T("Contas, investimentos e bens e valores a {0}.", $"{lastDay:00}/{month:00}/{year}")}</div></div></div>");
+        sb.AppendLine($"<div class=\"card-head\"><div><h2>{H(title)}</h2><div class=\"card-sub\">{T("Contas, investimentos e bens e valores a {0}.", $"{end.Day:00}/{end.Month:00}/{end.Year}")}</div></div></div>");
 
         var total = nw.Total;
         var delta = total - nw.PreviousTotal;
         sb.Append($"<div class=\"nw-top\"><span class=\"nw-total num\">{Money(total, cur)}</span>");
-        if (nw.PreviousTotal != 0m || delta != 0m)
+        if (vsLabel != null && (nw.PreviousTotal != 0m || delta != 0m))
         {
             var pctTxt = nw.PreviousTotal != 0m ? $" ({SignedPct(delta / Math.Abs(nw.PreviousTotal) * 100m)})" : "";
             var cls = delta > 0 ? "badge--success" : delta < 0 ? "badge--danger" : "badge--neutral";
-            sb.Append($"<span class=\"nw-delta\"><span class=\"badge {cls} num\">{SignedMoney(delta, cur)}{pctTxt}</span><span>vs. {H(prevShort)}</span></span>");
+            sb.Append($"<span class=\"nw-delta\"><span class=\"badge {cls} num\">{SignedMoney(delta, cur)}{pctTxt}</span><span>{H(vsLabel)}</span></span>");
         }
         sb.AppendLine("</div>");
 
@@ -967,33 +1000,44 @@ public class MonthlyReportGenerationService : IMonthlyReportGenerationService
         sb.AppendLine("</section>");
     }
 
-    private static void AppendInvestmentsCard(StringBuilder sb, InvestmentsReportSection inv, string cur)
+    private sealed record InvestmentCardTexts(string Subtitle, string Result, string Deposits, string NoGainers, string NoLosers);
+
+    private static void AppendInvestmentsCard(StringBuilder sb, InvestmentsReportSection inv, string cur, InvestmentCardTexts texts)
     {
         sb.AppendLine("<section class=\"card\">");
-        sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Investimentos")}</h2><div class=\"card-sub\">{T("Carteira no fim do mês, em euros.")}</div></div></div>");
+        sb.AppendLine($"<div class=\"card-head\"><div><h2>{T("Investimentos")}</h2><div class=\"card-sub\">{H(texts.Subtitle)}</div></div></div>");
         sb.Append("<div class=\"stats\">");
 
         var cashSub = inv.UninvestedCash > 0m ? $"<span>{T("+ {0} em fundos livres", Money(inv.UninvestedCash, cur))}</span>" : "";
         sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Valor de mercado")}</div><div class=\"stat-val num\">{Money(inv.Value, cur)}</div><div class=\"stat-sub num\">{cashSub}</div></div>");
         sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Investido")}</div><div class=\"stat-val num\">{Money(inv.Cost, cur)}</div><div class=\"stat-sub\"><span>{T("Custo das posições")}</span></div></div>");
 
-        var cls = inv.MonthChange > 0 ? "pos" : inv.MonthChange < 0 ? "neg" : "";
-        var badge = inv.MonthChangePct is { } p
+        var cls = inv.Change > 0 ? "pos" : inv.Change < 0 ? "neg" : "";
+        var badge = inv.ChangePct is { } p
             ? $"<span class=\"badge {(p > 0 ? "badge--success" : p < 0 ? "badge--danger" : "badge--neutral")} num\">{SignedPct(p)}</span>"
             : "";
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Resultado do mês")}</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.MonthChange, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{H(texts.Result)}</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.Change, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
 
         var depSub = inv.NetDeposits == 0m ? $"<span>{T("Sem depósitos")}</span>" : inv.NetDeposits > 0m ? $"<span>{T("Entradas líquidas")}</span>" : $"<span>{T("Levantamentos líquidos")}</span>";
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Depósitos no mês")}</div><div class=\"stat-val num\">{Money(inv.NetDeposits, cur)}</div><div class=\"stat-sub\">{depSub}</div></div>");
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{H(texts.Deposits)}</div><div class=\"stat-val num\">{Money(inv.NetDeposits, cur)}</div><div class=\"stat-sub\">{depSub}</div></div>");
         sb.AppendLine("</div>");
 
         if (inv.Gainers.Count > 0 || inv.Losers.Count > 0)
         {
             sb.Append("<div class=\"movers\">");
-            AppendMovers(sb, T("Maiores subidas"), inv.Gainers, cur, T("Sem subidas este mês."));
-            AppendMovers(sb, T("Maiores descidas"), inv.Losers, cur, T("Sem descidas este mês."));
+            AppendMovers(sb, T("Maiores subidas"), inv.Gainers, cur, texts.NoGainers);
+            AppendMovers(sb, T("Maiores descidas"), inv.Losers, cur, texts.NoLosers);
             sb.AppendLine("</div>");
         }
+        var note = (inv.Realized, inv.Dividends) switch
+        {
+            (0m, 0m) => null,
+            (_, 0m) => T("O resultado inclui {0} de vendas.", SignedMoney(inv.Realized, cur)),
+            (0m, _) => T("O resultado inclui {0} de dividendos.", SignedMoney(inv.Dividends, cur)),
+            _ => T("O resultado inclui {0} de vendas e {1} de dividendos.", SignedMoney(inv.Realized, cur), SignedMoney(inv.Dividends, cur)),
+        };
+        if (note != null)
+            sb.AppendLine($"<ul class=\"notes\"><li>{H(note)}</li></ul>");
         sb.AppendLine("</section>");
     }
 
