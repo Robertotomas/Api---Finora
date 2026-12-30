@@ -1,3 +1,4 @@
+using Finora.Application.DTOs.Investment;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -23,7 +24,7 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
     /// changes layout — the background generator re-renders any stored report whose
     /// <see cref="MonthlyReport.TemplateVersion"/> is lower, so existing PDFs pick up the new layout.
     /// </summary>
-    public const int CurrentTemplateVersion = 7; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app; v7: "fundos livres" (antes "por investir")
+    public const int CurrentTemplateVersion = 8; // v4: formato pt-PT explícito, "€", título+gráfico juntos; v5: milhares sempre separados; v6: redesenho com o sistema de design da app; v7: "fundos livres" (antes "por investir"); v8: resultado do mês com vendas e dividendos
 
     private readonly IDashboardService _dashboardService;
     private readonly IMonthlyReportRepository _monthlyReportRepository;
@@ -282,21 +283,7 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
             var period = await _investmentService.GetPeriodAsync(householdId, start, end, ct);
             var assets = await _assetRepository.GetByHouseholdIdAsync(householdId, ct);
 
-            // ── Investimentos ──
-            InvestmentsReportSection? inv = null;
-            var held = period?.Holdings.Where(h => h.HeldInPeriod).ToList() ?? new();
-            if (period != null && held.Count > 0)
-            {
-                var (abs, pct) = PortfolioPeriodMath.PeriodChange(period.StartValueEur, period.StartCostEur, period.EndValueEur, period.EndCostEur);
-                var movers = held.Select(h =>
-                {
-                    var (c, p) = PortfolioPeriodMath.PeriodChange(h.StartValueEur, h.StartCostEur, h.EndValueEur, h.EndCostEur);
-                    return new InvestmentMoverItem(string.IsNullOrWhiteSpace(h.Name) ? h.Symbol : h.Name, h.Symbol, Math.Round(c, 2), p);
-                });
-                var (gainers, losers) = PortfolioPeriodMath.TopMovers(movers, m => m.Change);
-                inv = new InvestmentsReportSection(period.EndValueEur, period.EndCostEur, period.EndCashEur, abs, pct,
-                    period.NetDepositsEur, gainers, losers);
-            }
+            var inv = BuildInvestmentsSection(period);
 
             // ── Património (só se houver investimentos ou bens; senão é igual às contas, já mostradas) ──
             NetWorthReportSection? netWorth = null;
@@ -337,6 +324,25 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
             _logger.LogWarning(ex, "Report extras (net worth/investments) failed for household {HouseholdId} {Year}-{Month:00}; rendering without them", householdId, year, month);
             return null;
         }
+    }
+
+    /// <summary>Resumo da carteira no período; null se não houve posições. O resultado inclui vendas e dividendos.</summary>
+    private static InvestmentsReportSection? BuildInvestmentsSection(InvestmentPeriodDto? period)
+    {
+        var held = period?.Holdings.Where(h => h.HeldInPeriod).ToList();
+        if (period == null || held is not { Count: > 0 }) return null;
+
+        var (change, changePct) = PortfolioPeriodMath.TotalReturn(period.StartValueEur, period.StartCostEur, period.EndValueEur, period.EndCostEur,
+            period.RealizedEur, period.RealizedCostEur, period.DividendsEur);
+        var movers = held.Select(h =>
+        {
+            var (c, p) = PortfolioPeriodMath.TotalReturn(h.StartValueEur, h.StartCostEur, h.EndValueEur, h.EndCostEur,
+                h.RealizedEur, h.RealizedCostEur, h.DividendsEur);
+            return new InvestmentMoverItem(string.IsNullOrWhiteSpace(h.Name) ? h.Symbol : h.Name, h.Symbol, Math.Round(c, 2), p);
+        });
+        var (gainers, losers) = PortfolioPeriodMath.TopMovers(movers, m => m.Change);
+        return new InvestmentsReportSection(period.EndValueEur, period.EndCostEur, period.EndCashEur, change, changePct,
+            period.NetDepositsEur, gainers, losers, period.RealizedEur, period.DividendsEur);
     }
 
     private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
@@ -761,7 +767,7 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
         if (extras?.Investments is { } inv)
             AppendInvestmentsCard(sb, inv, cur, new InvestmentCardTexts(
                 T("Carteira no fim do mês, em euros."), T("Resultado do mês"), T("Depósitos no mês"),
-                T("Sem subidas este mês."), T("Sem descidas este mês."), Note: null));
+                T("Sem subidas este mês."), T("Sem descidas este mês.")));
 
         // ── Por membro (apenas Couple) ──
         if (memberBreakdown is { Count: > 0 })
@@ -934,7 +940,7 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
     private static string SignedPct(decimal v)
         => v > 0 ? "+" + Pct(v) : v < 0 ? "−" + Pct(-v) : Pct(0m);
 
-    private static void AppendNetWorthCard(StringBuilder sb, NetWorthReportSection nw, string cur, DateOnly end, string title, string vsLabel)
+    private static void AppendNetWorthCard(StringBuilder sb, NetWorthReportSection nw, string cur, DateOnly end, string title, string? vsLabel)
     {
         sb.AppendLine("<section class=\"card\">");
         sb.AppendLine($"<div class=\"card-head\"><div><h2>{H(title)}</h2><div class=\"card-sub\">{T("Contas, investimentos e bens e valores a {0}.", $"{end.Day:00}/{end.Month:00}/{end.Year}")}</div></div></div>");
@@ -942,7 +948,7 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
         var total = nw.Total;
         var delta = total - nw.PreviousTotal;
         sb.Append($"<div class=\"nw-top\"><span class=\"nw-total num\">{Money(total, cur)}</span>");
-        if (nw.PreviousTotal != 0m || delta != 0m)
+        if (vsLabel != null && (nw.PreviousTotal != 0m || delta != 0m))
         {
             var pctTxt = nw.PreviousTotal != 0m ? $" ({SignedPct(delta / Math.Abs(nw.PreviousTotal) * 100m)})" : "";
             var cls = delta > 0 ? "badge--success" : delta < 0 ? "badge--danger" : "badge--neutral";
@@ -985,7 +991,7 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
         sb.AppendLine("</section>");
     }
 
-    private sealed record InvestmentCardTexts(string Subtitle, string Result, string Deposits, string NoGainers, string NoLosers, string? Note);
+    private sealed record InvestmentCardTexts(string Subtitle, string Result, string Deposits, string NoGainers, string NoLosers);
 
     private static void AppendInvestmentsCard(StringBuilder sb, InvestmentsReportSection inv, string cur, InvestmentCardTexts texts)
     {
@@ -997,11 +1003,11 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
         sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Valor de mercado")}</div><div class=\"stat-val num\">{Money(inv.Value, cur)}</div><div class=\"stat-sub num\">{cashSub}</div></div>");
         sb.Append($"<div class=\"stat\"><div class=\"micro\">{T("Investido")}</div><div class=\"stat-val num\">{Money(inv.Cost, cur)}</div><div class=\"stat-sub\"><span>{T("Custo das posições")}</span></div></div>");
 
-        var cls = inv.MonthChange > 0 ? "pos" : inv.MonthChange < 0 ? "neg" : "";
-        var badge = inv.MonthChangePct is { } p
+        var cls = inv.Change > 0 ? "pos" : inv.Change < 0 ? "neg" : "";
+        var badge = inv.ChangePct is { } p
             ? $"<span class=\"badge {(p > 0 ? "badge--success" : p < 0 ? "badge--danger" : "badge--neutral")} num\">{SignedPct(p)}</span>"
             : "";
-        sb.Append($"<div class=\"stat\"><div class=\"micro\">{H(texts.Result)}</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.MonthChange, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
+        sb.Append($"<div class=\"stat\"><div class=\"micro\">{H(texts.Result)}</div><div class=\"stat-val num {cls}\">{SignedMoney(inv.Change, cur)}</div><div class=\"stat-sub\">{badge}</div></div>");
 
         var depSub = inv.NetDeposits == 0m ? $"<span>{T("Sem depósitos")}</span>" : inv.NetDeposits > 0m ? $"<span>{T("Entradas líquidas")}</span>" : $"<span>{T("Levantamentos líquidos")}</span>";
         sb.Append($"<div class=\"stat\"><div class=\"micro\">{H(texts.Deposits)}</div><div class=\"stat-val num\">{Money(inv.NetDeposits, cur)}</div><div class=\"stat-sub\">{depSub}</div></div>");
@@ -1014,8 +1020,15 @@ public partial class MonthlyReportGenerationService : IMonthlyReportGenerationSe
             AppendMovers(sb, T("Maiores descidas"), inv.Losers, cur, texts.NoLosers);
             sb.AppendLine("</div>");
         }
-        if (texts.Note != null)
-            sb.AppendLine($"<ul class=\"notes\"><li>{H(texts.Note)}</li></ul>");
+        var note = (inv.Realized, inv.Dividends) switch
+        {
+            (0m, 0m) => null,
+            (_, 0m) => T("O resultado inclui {0} de vendas.", SignedMoney(inv.Realized, cur)),
+            (0m, _) => T("O resultado inclui {0} de dividendos.", SignedMoney(inv.Dividends, cur)),
+            _ => T("O resultado inclui {0} de vendas e {1} de dividendos.", SignedMoney(inv.Realized, cur), SignedMoney(inv.Dividends, cur)),
+        };
+        if (note != null)
+            sb.AppendLine($"<ul class=\"notes\"><li>{H(note)}</li></ul>");
         sb.AppendLine("</section>");
     }
 

@@ -282,6 +282,7 @@ public static class Texts
         ["Resumo das suas finanças, com dados desde {0}."] = "A summary of your finances, with data since {0}.",
         ["Resumo das suas finanças ao longo do ano."] = "A summary of your finances throughout the year.",
         ["no ano"] = "in the year",
+        ["desde {0}"] = "since {0}",
         ["Sem receitas no ano"] = "No income in the year",
         ["a 31 de dezembro"] = "on 31 December",
         ["O ano mês a mês"] = "The year, month by month",

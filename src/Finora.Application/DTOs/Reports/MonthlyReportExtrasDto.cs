@@ -20,16 +20,18 @@ public sealed record NetWorthReportSection(
 /// <summary>Avaliação de um bem registada no mês (exclui a avaliação base da aquisição).</summary>
 public sealed record AssetRevaluationItem(string Name, decimal Value);
 
-/// <summary>Resumo da carteira no mês.</summary>
+/// <summary>Resumo da carteira no período (mês ou ano). O resultado já inclui <c>Realized</c> (vendas) e <c>Dividends</c>.</summary>
 public sealed record InvestmentsReportSection(
     decimal Value,
     decimal Cost,
     decimal UninvestedCash,
-    decimal MonthChange,
-    decimal? MonthChangePct,
+    decimal Change,
+    decimal? ChangePct,
     decimal NetDeposits,
     IReadOnlyList<InvestmentMoverItem> Gainers,
-    IReadOnlyList<InvestmentMoverItem> Losers);
+    IReadOnlyList<InvestmentMoverItem> Losers,
+    decimal Realized,
+    decimal Dividends);
 
 /// <summary>Posição com a variação do ganho no mês (€ e %).</summary>
 public sealed record InvestmentMoverItem(string Name, string Symbol, decimal Change, decimal? ChangePct);

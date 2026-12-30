@@ -22,9 +22,7 @@ public partial class MonthlyReportGenerationService
         IReadOnlyList<SavingsObjective> Objectives,
         IReadOnlyList<MemberRow>? Members,
         NetWorthReportSection? NetWorth,
-        InvestmentsReportSection? Investments,
-        decimal Realized,
-        decimal Dividends);
+        InvestmentsReportSection? Investments);
 
     private async Task<string> BuildAnnualHtmlAsync(Guid householdId, Guid actingUserId, int year, CancellationToken ct)
     {
@@ -52,13 +50,13 @@ public partial class MonthlyReportGenerationService
             .ToList();
 
         var members = await BuildMemberBreakdownAsync(householdId, year, 1, 12, ct);
-        var (netWorth, investments, realized, dividends) = await BuildAnnualWealthAsync(householdId, actingUserId, year, dashboard, ct);
+        var (netWorth, investments) = await BuildAnnualWealthAsync(householdId, actingUserId, year, dashboard, ct);
 
-        return BuildAnnualHtml(dashboard, year, new AnnualData(summary, topExpenses, objectives, members, netWorth, investments, realized, dividends));
+        return BuildAnnualHtml(dashboard, year, new AnnualData(summary, topExpenses, objectives, members, netWorth, investments));
     }
 
     /// <summary>Património e carteira no início e no fim do ano. Como no mensal, uma falha aqui só tira estas secções.</summary>
-    private async Task<(NetWorthReportSection? NetWorth, InvestmentsReportSection? Investments, decimal Realized, decimal Dividends)> BuildAnnualWealthAsync(
+    private async Task<(NetWorthReportSection? NetWorth, InvestmentsReportSection? Investments)> BuildAnnualWealthAsync(
         Guid householdId, Guid actingUserId, int year, DashboardDto dashboard, CancellationToken ct)
     {
         try
@@ -66,22 +64,6 @@ public partial class MonthlyReportGenerationService
             var (start, end) = (new DateOnly(year - 1, 12, 31), new DateOnly(year, 12, 31));
             var period = await _investmentService.GetPeriodAsync(householdId, start, end, ct);
             var assets = await _assetRepository.GetByHouseholdIdAsync(householdId, ct);
-
-            InvestmentsReportSection? investments = null;
-            var held = period?.Holdings.Where(h => h.HeldInPeriod).ToList() ?? new();
-            if (period != null && held.Count > 0)
-            {
-                var (abs, pct) = PortfolioPeriodMath.TotalReturn(period.StartValueEur, period.StartCostEur, period.EndValueEur, period.EndCostEur,
-                    period.RealizedEur, period.RealizedCostEur, period.DividendsEur);
-                var movers = held.Select(h =>
-                {
-                    var (change, changePct) = PortfolioPeriodMath.TotalReturn(h.StartValueEur, h.StartCostEur, h.EndValueEur, h.EndCostEur,
-                        h.RealizedEur, h.RealizedCostEur, h.DividendsEur);
-                    return new InvestmentMoverItem(string.IsNullOrWhiteSpace(h.Name) ? h.Symbol : h.Name, h.Symbol, Math.Round(change, 2), changePct);
-                });
-                var (gainers, losers) = PortfolioPeriodMath.TopMovers(movers, m => m.Change);
-                investments = new InvestmentsReportSection(period.EndValueEur, period.EndCostEur, period.EndCashEur, abs, pct, period.NetDepositsEur, gainers, losers);
-            }
 
             var accountsStart = (await _dashboardService.GetDashboardAsync(householdId, actingUserId, start.Year, start.Month, trendMonths: 1, ct))
                 .AccountBalancesAtPeriod.Sum(a => a.Balance);
@@ -91,13 +73,13 @@ public partial class MonthlyReportGenerationService
                 assets.Sum(a => a.ValueOn(end)),
                 accountsStart + (period == null ? 0m : period.StartValueEur + period.StartCashEur) + assets.Sum(a => a.ValueOn(start)),
                 []);
-            return (netWorth, investments, period?.RealizedEur ?? 0m, period?.DividendsEur ?? 0m);
+            return (netWorth, BuildInvestmentsSection(period));
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Annual report: net worth/investments failed for household {HouseholdId} {Year}; rendering without them", householdId, year);
-            return (null, null, 0m, 0m);
+            return (null, null);
         }
     }
 
@@ -121,12 +103,12 @@ public partial class MonthlyReportGenerationService
             : T("Resumo das suas finanças ao longo do ano.");
         sb.AppendLine($"<div class=\"header-sub\">{sub}</div>");
         sb.AppendLine("</div>");
-        sb.AppendLine($"<div class=\"header-meta\">{T("Período")}<br/><span class=\"strong num\">01/01/{year} – 31/12/{year}</span></div>");
+        sb.AppendLine($"<div class=\"header-meta\">{T("Período")}<br/><span class=\"strong num\">01/{(partial ? s.Months[0].Month : 1):00}/{year} – 31/12/{year}</span></div>");
         sb.AppendLine("</header>");
 
         // ── KPIs ──
         var vsPrev = $"vs. {year - 1}";
-        var noPrev = $"<span>{T("no ano")}</span>";
+        var noPrev = $"<span>{(partial ? T("desde {0}", H(MonthLong(s.Months[0].Month))) : T("no ano"))}</span>";
         sb.AppendLine("<div class=\"kpis\">");
         sb.AppendLine(Kpi(T("Receitas"), d.MonthlyIncome, cur, s.Previous is { Income: > 0 } p1 ? DeltaBadge(d.MonthlyIncome, p1.Income, higherIsGood: true, vsPrev) : noPrev));
         sb.AppendLine(Kpi(T("Despesas"), d.MonthlyExpenses, cur, s.Previous is { Expenses: > 0 } p2 ? DeltaBadge(d.MonthlyExpenses, p2.Expenses, higherIsGood: false, vsPrev) : noPrev));
@@ -168,20 +150,12 @@ public partial class MonthlyReportGenerationService
 
         // ── Património e investimentos ──
         if (data.NetWorth is { } nw && (nw.Total != 0m || nw.PreviousTotal != 0m))
-            AppendNetWorthCard(sb, nw, cur, new DateOnly(year, 12, 31), T("Património no fim do ano"), T("desde o início do ano"));
+            AppendNetWorthCard(sb, nw, cur, new DateOnly(year, 12, 31), T("Património no fim do ano"),
+                nw.PreviousTotal == 0m ? null : T("desde o início do ano")); // no 1.º ano não há ponto de partida
         if (data.Investments is { } inv)
-        {
-            string? note = (data.Realized, data.Dividends) switch
-            {
-                (0m, 0m) => null,
-                (_, 0m) => T("O resultado inclui {0} de vendas.", SignedMoney(data.Realized, cur)),
-                (0m, _) => T("O resultado inclui {0} de dividendos.", SignedMoney(data.Dividends, cur)),
-                _ => T("O resultado inclui {0} de vendas e {1} de dividendos.", SignedMoney(data.Realized, cur), SignedMoney(data.Dividends, cur)),
-            };
             AppendInvestmentsCard(sb, inv, cur, new InvestmentCardTexts(
                 T("Carteira no fim do ano, em euros."), T("Resultado do ano"), T("Depósitos no ano"),
-                T("Sem subidas este ano."), T("Sem descidas este ano."), note));
-        }
+                T("Sem subidas este ano."), T("Sem descidas este ano.")));
 
         // ── Para onde foi o dinheiro ──
         AppendCategoryCard(sb, T("Despesas por categoria"), T("Para onde foi o dinheiro este ano."), "cExp", expItems, cur, T("Sem despesas registadas neste ano."));
