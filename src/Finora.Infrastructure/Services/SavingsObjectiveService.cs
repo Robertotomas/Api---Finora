@@ -40,6 +40,12 @@ public class SavingsObjectiveService : ISavingsObjectiveService
         return await BuildOverviewAsync(householdId, objectives, cancellationToken);
     }
 
+    public async Task<decimal> GetAvailablePoolAsync(Guid householdId, CancellationToken cancellationToken = default)
+    {
+        var objectives = await _objectivesRepository.GetByHouseholdAsync(householdId, cancellationToken);
+        return (await ComputePoolAsync(householdId, objectives, cancellationToken)).Pool;
+    }
+
     public async Task<SavingsObjectivesOverviewDto?> CreateAsync(
         CreateSavingsObjectiveRequest request,
         Guid householdId,
@@ -58,11 +64,12 @@ public class SavingsObjectiveService : ISavingsObjectiveService
             Id = Guid.NewGuid(),
             HouseholdId = householdId,
             Name = request.Name.Trim(),
-            TargetAmount = request.TargetAmount,
             TargetDate = request.TargetDate,
             SortOrder = maxSortOrder + 1,
             CreatedAt = DateTime.UtcNow
         };
+        var pool = await GetAvailablePoolAsync(householdId, cancellationToken);
+        objective.SetTarget(request.TargetAmount, request.NotifyAtPercent, pool, DateTime.UtcNow);
 
         await _objectivesRepository.CreateAsync(objective, cancellationToken);
         var all = await _objectivesRepository.GetByHouseholdAsync(householdId, cancellationToken);
@@ -86,7 +93,8 @@ public class SavingsObjectiveService : ISavingsObjectiveService
             return null;
 
         objective.Name = request.Name.Trim();
-        objective.TargetAmount = request.TargetAmount;
+        var pool = await GetAvailablePoolAsync(objective.HouseholdId, cancellationToken);
+        objective.SetTarget(request.TargetAmount, request.NotifyAtPercent, pool, DateTime.UtcNow);
         objective.TargetDate = request.TargetDate;
         objective.UpdatedAt = DateTime.UtcNow;
 
@@ -215,7 +223,8 @@ public class SavingsObjectiveService : ISavingsObjectiveService
                 SortOrder = item.SortOrder,
                 AllocatedAmount = allocated,
                 ProgressPercent = progressPercent,
-                CanFinalize = allocated >= item.TargetAmount
+                CanFinalize = allocated >= item.TargetAmount,
+                NotifyAtPercent = item.NotifyAtPercent
             });
         }
 

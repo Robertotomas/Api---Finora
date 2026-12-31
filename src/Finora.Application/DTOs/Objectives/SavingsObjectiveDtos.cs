@@ -10,6 +10,7 @@ public record SavingsObjectiveActiveDto
     public decimal AllocatedAmount { get; init; }
     public decimal ProgressPercent { get; init; }
     public bool CanFinalize { get; init; }
+    public int? NotifyAtPercent { get; init; }
 }
 
 public record SavingsObjectiveHistoryDto

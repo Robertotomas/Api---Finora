@@ -1115,6 +1115,12 @@ namespace Finora.Infrastructure.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTime?>("NoticeHandledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("NotifyAtPercent")
+                        .HasColumnType("integer");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer");
 

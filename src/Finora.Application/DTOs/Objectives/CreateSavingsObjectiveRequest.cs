@@ -12,4 +12,8 @@ public record CreateSavingsObjectiveRequest
     public decimal TargetAmount { get; init; }
 
     public DateOnly? TargetDate { get; init; }
+
+    /// <summary>Percentagem em que se avisa no sino; null = sem aviso.</summary>
+    [Range(1, 100)]
+    public int? NotifyAtPercent { get; init; }
 }
