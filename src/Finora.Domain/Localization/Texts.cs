@@ -163,6 +163,8 @@ public static class Texts
         ["Ainda não preencheu o plano mensal de {0}. Defina o seu orçamento."] = "You haven't filled in your monthly plan for {0} yet. Set your budget.",
         ["O link da fonte tem de começar por https://."] = "The source link must start with https://.",
         ["No plano Free, as suas recorrentes ficam em pausa a partir de {0}. Registe esses movimentos à mão ou volte a um plano pago para as retomar."] = "On the Free plan, your recurring items are paused from {0}. Record those transactions by hand or go back to a paid plan to resume them.",
+        ["Atingiu o objetivo «{0}». Já o pode marcar como concluído."] = "You reached your goal “{0}”. You can now mark it as completed.",
+        ["O objetivo «{0}» já vai em {1}%."] = "Your goal “{0}” is now at {1}%.",
         ["Lembrete para amanhã ({0}): {1}"] = "Reminder for tomorrow ({0}): {1}",
         ["Lembrete para {0}: {1}"] = "Reminder for {0}: {1}",
         ["Lembrete: {0}"] = "Reminder: {0}",

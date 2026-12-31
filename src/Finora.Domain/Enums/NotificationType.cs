@@ -11,5 +11,6 @@ public enum NotificationType
     FeedbackReplied = 6,
     YearClose = 7,
     CalendarReminder = 8,
-    RecurringPaused = 9
+    RecurringPaused = 9,
+    ObjectiveProgress = 10
 }

@@ -15,6 +15,7 @@ public class NotificationGenerationService : INotificationGenerationService
     private readonly IUserRepository _userRepo;
     private readonly ISubscriptionService _subscriptionService;
     private readonly IRecurringPlanPauseService _recurringPause;
+    private readonly ISavingsObjectiveService _objectives;
     private readonly ILogger<NotificationGenerationService> _logger;
 
     private static readonly string[] MonthNames =
@@ -29,6 +30,7 @@ public class NotificationGenerationService : INotificationGenerationService
         IUserRepository userRepo,
         ISubscriptionService subscriptionService,
         IRecurringPlanPauseService recurringPause,
+        ISavingsObjectiveService objectives,
         ILogger<NotificationGenerationService> logger)
     {
         _db = db;
@@ -36,6 +38,7 @@ public class NotificationGenerationService : INotificationGenerationService
         _userRepo = userRepo;
         _subscriptionService = subscriptionService;
         _recurringPause = recurringPause;
+        _objectives = objectives;
         _logger = logger;
     }
 
@@ -57,6 +60,7 @@ public class NotificationGenerationService : INotificationGenerationService
                 await CheckYearCloseAsync(hid, localNow, cancellationToken);
                 await CheckMonthlyPlanReminderAsync(hid, localNow, cancellationToken);
                 await CheckRemindersAsync(hid, localNow, cancellationToken);
+                await CheckObjectivesAsync(hid, cancellationToken);
                 await CheckSubscriptionExpiredAsync(hid, DateTime.UtcNow, cancellationToken);
                 // Apanha todos os caminhos em que o plano muda (sair de um casal, subscrição expirada…).
                 await _recurringPause.SyncAsync(hid, cancellationToken);
@@ -327,6 +331,42 @@ public class NotificationGenerationService : INotificationGenerationService
                 RedirectUrl = $"/calendar?date={date:yyyy-MM-dd}",
                 DeduplicationKey = dedupKey,
                 CreatedAt = DateTime.UtcNow
+            }, ct);
+        }
+    }
+
+    /// <summary>Objetivos que chegaram à percentagem escolhida: um aviso por objetivo, para todo o agregado.</summary>
+    private async Task CheckObjectivesAsync(Guid householdId, CancellationToken ct)
+    {
+        var waiting = await _db.SavingsObjectives
+            .AsNoTracking()
+            .Where(o => o.HouseholdId == householdId
+                && o.CompletedAt == null
+                && o.NotifyAtPercent != null
+                && o.NoticeHandledAt == null)
+            .ToListAsync(ct);
+        if (waiting.Count == 0 || !await _subscriptionService.CanAccessObjectivesAsync(householdId, ct)) return;
+
+        var pool = await _objectives.GetAvailablePoolAsync(householdId, ct);
+        foreach (var objective in waiting.Where(o => o.HasReachedNotice(pool)))
+        {
+            // Marca primeiro: com duas APIs a correr sobre a mesma BD, só uma envia.
+            var now = DateTime.UtcNow;
+            var claimed = await _db.SavingsObjectives
+                .Where(o => o.Id == objective.Id && o.NoticeHandledAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.NoticeHandledAt, now), ct);
+            if (claimed == 0) continue;
+
+            await _notificationRepo.AddAsync(new Notification
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = householdId,
+                Type = NotificationType.ObjectiveProgress,
+                Message = pool >= objective.TargetAmount
+                    ? $"Atingiu o objetivo «{objective.Name}». Já o pode marcar como concluído."
+                    : $"O objetivo «{objective.Name}» já vai em {Math.Floor(pool * 100m / objective.TargetAmount):0}%.",
+                RedirectUrl = "/goals?tab=active",
+                CreatedAt = now
             }, ct);
         }
     }
