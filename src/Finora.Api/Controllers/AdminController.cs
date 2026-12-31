@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Finora.Api.Controllers;
 
-/// <summary>Backoffice. Escondido do Swagger, que é público. Ver <see cref="AdminOnlyAttribute"/>.</summary>
+/// <summary>Backoffice. Escondido do Swagger. Ver <see cref="AdminOnlyAttribute"/>.</summary>
 [ApiController]
 [Route("api/admin")]
 [Authorize]

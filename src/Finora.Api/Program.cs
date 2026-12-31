@@ -147,11 +147,16 @@ app.UseCors();
 app.UseMiddleware<RequestLanguageMiddleware>(); // antes de quem escreve mensagens (erros, rate limit)
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
-app.UseSwagger();
-app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Finora API v1"));
-
-if (!app.Environment.IsDevelopment())
+// Swagger só em Development: em produção a lista de endpoints não é pública.
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Finora API v1"));
+}
+else
+{
     app.UseHttpsRedirection();
+}
 
 // Autenticação ANTES do rate limiter, para os limites conseguirem particionar por utilizador.
 app.UseAuthentication();
@@ -159,8 +164,8 @@ app.UseRateLimiter();
 app.UseAuthorization();
 app.MapControllers();
 
-// Redirect root to Swagger
-app.MapGet("/", () => Results.Redirect("/swagger"));
+if (app.Environment.IsDevelopment())
+    app.MapGet("/", () => Results.Redirect("/swagger"));
 
 // Health check (used by cron-job.org to keep Render awake)
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));

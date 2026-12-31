@@ -147,6 +147,8 @@ public static class ServiceCollectionExtensions
         services.AddEndpointsApiExplorer();
         services.AddSwaggerGen(options =>
         {
+            // Nome completo: há DTOs com o mesmo nome em pastas diferentes (ex.: UpdateTransactionRequest).
+            options.CustomSchemaIds(type => type.FullName?.Replace('+', '.'));
             options.SwaggerDoc("v1", new OpenApiInfo
             {
                 Title = "Finora API",
